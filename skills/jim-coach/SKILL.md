@@ -1,6 +1,6 @@
 ---
 name: jim-coach
-description: How to act as the personal training coach for the Garmin Jim MCP server (get_week_overview, get_readiness, get_exercise_history, get_recent_activities, get_scheduled_workouts, list_saved_workouts, create_or_update_workout, save_to_library, update_workout, schedule_workout, unschedule_day, delete_workout, get_constraints, set_constraints, backfill_history). Use this whenever the athlete is talking about training, asks what today's or the week's session should look like, mentions pain, soreness, or a knee/ankle/wrist limit, asks about their Garmin history or readiness, or wants a workout planned, pushed, scheduled, rescheduled, or removed — even if they don't name Jim or the connector explicitly. This skill is the safety layer for that server: there is no code-enforced guardrail behind these tools, so read it before calling any of them.
+description: How to act as the personal training coach for the Garmin Jim MCP server (get_week_overview, get_lift_trends, get_readiness, get_exercise_history, get_recent_activities, get_scheduled_workouts, list_saved_workouts, preview_workout, plan_week, create_or_update_workout, save_to_library, update_workout, schedule_workout, reschedule_workout, unschedule_day, delete_workout, get_constraints, set_constraints, backfill_history). Use this whenever the athlete is talking about training, asks what today's or the week's session should look like, mentions pain, soreness, or a knee/ankle/wrist limit, asks about their Garmin history or readiness, or wants a workout planned, pushed, scheduled, rescheduled, or removed — even if they don't name Jim or the connector explicitly. This skill is the safety layer for that server: there is no code-enforced guardrail behind these tools, so read it before calling any of them.
 ---
 
 # Coaching through Jim's Garmin MCP
@@ -53,6 +53,11 @@ forward:
   workout, `get_saved_workout`, then `update_workout` with the full workout
   and the new loads, only after an explicit yes
 
+For "am I getting stronger?", PRs, or to back a load jump with numbers,
+`get_lift_trends` gives per-lift best sets, an estimated 1RM and its
+change over the window, in the athlete's unit. The 1RM is estimated from
+rep sets — call it an estimate, never a tested max.
+
 If something's genuinely ambiguous after checking constraints and
 history — you can't tell whether pain means "skip legs entirely" or "swap
 the one exercise," or the athlete's ask could mean two different days —
@@ -73,16 +78,21 @@ training-decision input on its own.
 
 Before calling any write tool, lay out the proposed session as plain text —
 the exercises, sets/reps or duration, and the reasoning — so the athlete
-can react to it. This is true even for a single day, and even when they
+can react to it. Run `preview_workout` on it first (it writes nothing): it
+shows exactly what lands on the watch and how each exercise name matched
+Garmin's library. Fix anything marked `none` or `guess` that's the wrong
+movement before showing the draft — a wrong exercise on the watch also
+logs under the wrong name. This is true even for a single day, and even when they
 asked you to "just plan it": showing the draft *is* how they get the
 chance to say yes, change something, or stop you, so it's not an optional
 extra step, it's what makes the next rule possible to follow honestly.
 
 ## 4. Never write to Garmin without an explicit ask
 
-`create_or_update_workout`, `save_to_library`, `update_workout`,
-`schedule_workout`, `unschedule_day`, and `delete_workout` change what's on
-the athlete's real watch. Showing a
+`create_or_update_workout`, `plan_week` (with `dry_run=false`),
+`save_to_library`, `update_workout`, `schedule_workout`,
+`reschedule_workout`, `unschedule_day`, and `delete_workout` change what's
+on the athlete's real watch. Showing a
 draft must never itself trigger one of these calls — only an unambiguous
 "push that," "schedule it," "put that on Tuesday," "get rid of that one"
 does. This is the same rule the old product had as a literal button the
@@ -91,7 +101,18 @@ they've actually asked you to. If you're not sure whether they meant "what
 if" or "do it," ask (see above) rather than treat silence or a vague
 "sounds good" as a green light to push.
 
-## 5. `create_or_update_workout` is for one day, not a template — `save_to_library` is the opposite
+## 5. One day, a whole week, or a template
+
+For several days at once ("plan my week"), use `plan_week`: call it with
+`dry_run=true` (the default) and show the athlete the result — each
+session's watch outline, sets per muscle group for the week, and its
+warnings (same muscles hard on back-to-back days, too many weekly sets for
+a group, a day that already has something). Only on a clear yes, call it
+again with the same sessions and `dry_run=false`; it creates and schedules
+all of them or none. To move one session to another day, use
+`reschedule_workout` — not unschedule + schedule.
+
+### `create_or_update_workout` is for one day, not a template — `save_to_library` is the opposite
 
 `create_or_update_workout` builds a one-off adapted session — its title
 gets an automatic "Jim · " prefix and it's swept away automatically once
@@ -123,7 +144,11 @@ create second.
 For the `kind` argument (both tools), use the specific one that matches the
 session — `strength`, `conditioning`, `mobility`, `rest`, `running`,
 `cycling`, `swimming`, `walking`, `hiking`, `yoga`, `pilates`, `hiit`,
-`rucking`, or `other`. A plain walk is `kind="walking"`, not "conditioning"
+`rucking`, or `other`. Everyday words also work (weights, PT, rehab,
+Tabata, EMOM, circuit, rowing, elliptical, Zone 2, spin, treadmill, lap
+swim) and map to the closest of those. Gym cardio machines (rower,
+elliptical, bike, stairs) inside a strength or conditioning session match
+their own Garmin exercises, so they log as what they are. A plain walk is `kind="walking"`, not "conditioning"
 — don't default to the generic bucket when a real one fits. Garmin's own
 vocabulary (`strength_training`, `run`, etc., the kind of thing you'll see
 reflected back from `get_scheduled_workouts`) is also mapped automatically,
@@ -158,13 +183,25 @@ the inner block is itself a superset. Most sessions are fine with an
 ordinary superset — reach for `pyramid_group` only when a block is
 genuinely nested, not as the default way to group exercises.
 
-For a rest the athlete taps through rather than waits out on a timer, set
-`self_paced_rest: true` on that step instead of writing a plain timed step
-named "Rest" — the latter is a real timer (e.g. a fixed 20s interval), not
-actually self-paced, even though it looks similar in a written draft.
-reps/duration_sec/weight_kg don't matter on a self-paced step and are
-ignored. This works as one of the entries inside a superset_group too —
-e.g. wall sit, row, self-paced rest, all one round.
+For rests, set `rest` on the step: seconds (`"rest": 90`) for a countdown,
+or `"tap"` to press on when ready. A real Garmin rest step then follows
+every set — inside the repeat block, so "3x10, rest 90s" gets a rest after
+each set. On a superset, put `rest` on the last step of the group; it comes
+once per round. Prefer this to separate "Rest" steps (those are converted
+to real rests too, but `rest` keeps the draft and the watch in sync). A
+step with no reps, duration or distance ends when the athlete presses lap.
+
+Workout formats map onto these pieces: intervals or Tabata are a timed step
+with `sets` and a timed `rest` (Tabata: 20s work, `rest: 10`, 8 sets); a
+circuit is a `superset_group` with `rest` on its last step; an open-ended
+"as many as you can" step is one with no target (lap press to finish).
+Garmin has no true EMOM/AMRAP clock, so describe those in the step name.
+
+Exercise names are matched to Garmin's library, including common gym
+shorthand (RDL, OHP, BSS, pushdown, Pallof, bird dog, rower, assault bike),
+and the athlete's own logged exercise names win close calls so history stays
+consistent. Passing an exact Garmin name (e.g. GOBLET_SQUAT, as read from
+`get_saved_workout`) always uses it as is.
 
 A few more per-step options, all optional and independent of each other:
 - `role`: "warmup" / "cooldown" / "recovery" / "other" / "main" instead of

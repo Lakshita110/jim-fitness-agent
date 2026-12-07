@@ -452,7 +452,9 @@ def test_coaching_notes_do_not_hijack_the_match():
     assert classify_garmin_exercise("Leg extension — 60° isometric hold") == (
         "BANDED_EXERCISES", "LEG_EXTENSION",
     )
-    assert classify_garmin_exercise("Seated bike, low resistance") == ("CARDIO", None)
+    assert classify_garmin_exercise("Seated bike, low resistance") == (
+        "INDOOR_BIKE", "STATIONARY_BIKE",
+    )
 
 
 def test_a_shared_prefix_is_not_a_match():

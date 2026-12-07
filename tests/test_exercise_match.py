@@ -59,35 +59,35 @@ def test_a_confident_match_never_reaches_the_model(fake_kv, fake_llm):
 
 
 def test_a_lukewarm_match_is_second_guessed(fake_kv, fake_llm):
-    """Sharing words with an exercise isn't being it: "Tibialis raise" matches
-    PLATE_RAISES on words alone, and that's the wrong movement on the watch."""
+    """Sharing words with an exercise isn't being it: "Sissy squat" matches
+    plain SQUAT on words alone, and that's the wrong movement on the watch."""
     calls, answers = fake_llm
-    answers["Tibialis raise"] = ("WARM_UP", "ANKLE_DORSIFLEXION_WITH_BAND")
+    answers["Sissy squat"] = ("LUNGE", "LUNGE")
 
-    classified = classify_all(["Tibialis raise"], semantic_resolver(1))
+    classified = classify_all(["Sissy squat"], semantic_resolver(1))
 
-    assert calls == [["Tibialis raise"]]
-    assert classified["Tibialis raise"] == ("WARM_UP", "ANKLE_DORSIFLEXION_WITH_BAND")
+    assert calls == [["Sissy squat"]]
+    assert classified["Sissy squat"] == ("LUNGE", "LUNGE")
 
 
 def test_the_lexical_guess_stands_if_the_model_has_nothing_better(fake_kv, fake_llm):
     calls, _ = fake_llm  # model declines to answer
-    classified = classify_all(["Monster walk"], semantic_resolver(1))
-    assert calls == [["Monster walk"]]
-    assert classified["Monster walk"] == ("RUN", "WALK")
+    classified = classify_all(["Crab walk"], semantic_resolver(1))
+    assert calls == [["Crab walk"]]
+    assert classified["Crab walk"] == ("RUN", "WALK")
 
 
 def test_a_whole_session_is_one_call_not_one_per_exercise(fake_kv, fake_llm):
     calls, answers = fake_llm
     answers["Hip airplane"] = ("HIP_STABILITY", "HIP_CIRCLES")
-    answers["Pallof press"] = ("CORE", "CABLE_CORE_PRESS")
+    answers["Sled drag"] = ("SLED", "BACKWARD_DRAG")
 
     build_strength_payload(
-        session("Goblet squat", "Hip airplane", "Pallof press"), resolver=semantic_resolver(1)
+        session("Goblet squat", "Hip airplane", "Sled drag"), resolver=semantic_resolver(1)
     )
 
     assert len(calls) == 1
-    assert sorted(calls[0]) == ["Hip airplane", "Pallof press"]
+    assert sorted(calls[0]) == ["Hip airplane", "Sled drag"]
 
 
 def test_a_resolved_name_is_paid_for_once(fake_kv, fake_llm):

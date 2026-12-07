@@ -288,6 +288,7 @@ EXERCISE_OVERRIDES: tuple[tuple[str, str, str | None], ...] = (
     ("terminal knee extension", "BANDED_EXERCISES", "LEG_EXTENSION"),
     ("short arc quad", "CRUNCH", "LEG_EXTENSIONS"),  # account precedent for iso holds
     ("quad set", "CRUNCH", "LEG_EXTENSIONS"),
+    ("leg extension", "BANDED_EXERCISES", "LEG_EXTENSION"),  # the machine, not the ab move
     # hip: "single leg …" otherwise drags in whatever single-leg move shares the
     # most words, which is rarely the right one.
     ("single leg bridge", "HIP_RAISE", "SINGLE_LEG_HIP_RAISE"),
@@ -301,10 +302,55 @@ EXERCISE_OVERRIDES: tuple[tuple[str, str, str | None], ...] = (
     ("eversion", "CALF_RAISE", None),  # Garmin has no eversion; keep the ankle icon
     ("inversion", "CALF_RAISE", None),
     ("seated marching", "WARM_UP", "ANKLE_CIRCLES"),
-    # conditioning: the library would read "bike" as the outdoor-cycling sport
-    ("bike", "CARDIO", None),
-    ("rower", "CARDIO", None),
+    # gym shorthand / names Garmin files under something else entirely
+    ("bird dog", "HIP_STABILITY", "QUADRUPED_WITH_LEG_LIFT"),
+    ("pallof", "CORE", "CABLE_CORE_PRESS"),
+    ("hip abduction machine", "HIP_STABILITY", "WEIGHTED_STANDING_HIP_ABDUCTION"),
+    ("ab wheel", "CORE", "KNEELING_AB_WHEEL"),
+    ("rear delt", "FLYE", "KNEELING_REAR_FLYE"),
+    ("copenhagen", "PLANK", "SIDE_PLANK"),
+    ("monster walk", "BANDED_EXERCISES", "LATERAL_BAND_WALKS"),
+    ("tibialis", "CALF_RAISE", "SEATED_DUMBBELL_TOE_RAISE"),
+    ("tib raise", "CALF_RAISE", "SEATED_DUMBBELL_TOE_RAISE"),
+    ("heel walk", "CALF_RAISE", None),  # not WALK, the running drill
+    ("toe walk", "CALF_RAISE", None),
+    ("nordic", "LEG_CURL", None),
+    ("landmine press", "SHOULDER_PRESS", None),
+    ("overhead press", "SHOULDER_PRESS", "OVERHEAD_BARBELL_PRESS"),  # not SANDBAG/
+    ("front squat", "SQUAT", "BARBELL_FRONT_SQUAT"),  # not SANDBAG/
+    # cardio machines: real Garmin categories, so they log as what they are.
+    # The specific bikes come before plain "bike", which would otherwise win.
+    ("assault bike", "INDOOR_BIKE", "ASSAULT_BIKE"),
+    ("air bike", "INDOOR_BIKE", "AIR_BIKE"),
+    ("bike", "INDOOR_BIKE", "STATIONARY_BIKE"),
+    ("rowing machine", "ROW", "INDOOR_ROW"),
+    ("ski erg", "CARDIO", None),
+    ("rower", "ROW", "INDOOR_ROW"),
+    ("erg", "ROW", "INDOOR_ROW"),
+    ("elliptical", "ELLIPTICAL", "ELLIPTICAL"),
+    ("stairmaster", "STAIR_STEPPER", "STAIR_STEPPER"),
+    ("stairs?", "STAIR_STEPPER", "STAIR_STEPPER"),
+    ("treadmill", "RUN_INDOOR", "TREADMILL"),
     ("cardio", "CARDIO", None),
+)
+# Shorthand expanded before matching, as whole words.
+PHRASE_ALIASES: tuple[tuple[str, str], ...] = (
+    ("sl rdl", "single leg romanian deadlift"),
+    ("rdl", "romanian deadlift"),
+    ("sldl", "romanian deadlift"),
+    ("ohp", "overhead press"),
+    ("bss", "bulgarian split squat"),
+    ("skull crushers?", "lying ez bar triceps extension"),
+    ("skullcrushers?", "lying ez bar triceps extension"),
+    ("push ?downs?", "pressdown"),
+    ("flys?", "flye"),
+    ("flies", "flye"),
+    ("dumbell", "dumbbell"),
+    ("chin ?ups?", "chin up"),
+    ("pull ?ups?", "pull up"),
+    ("push ?ups?", "push up"),
+    ("sit ?ups?", "sit up"),
+    ("step ?ups?", "step up"),
 )
 
 # Words that describe the kit, not the movement: a candidate carrying one the
@@ -319,7 +365,7 @@ EQUIPMENT_WORDS = frozenset(
 # valid last resort — but a real movement category wins the tie.
 KIT_CATEGORIES = frozenset(
     {"SUSPENSION", "SANDBAG", "BATTLE_ROPE", "SLED", "TIRE", "SLEDGE_HAMMER",
-     "LADDER", "TOTAL_BODY", "CARDIO"}
+     "LADDER", "TOTAL_BODY", "CARDIO", "BANDED_EXERCISES"}
 )
 WORD_ALIASES = {
     "db": "dumbbell", "bb": "barbell", "kb": "kettlebell", "sl": "single",
@@ -345,7 +391,10 @@ CONFIDENT_MATCH_SCORE = 0.9
 
 
 def _normalize(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", QUALIFIER.sub("", name).lower()).strip()
+    text = re.sub(r"[^a-z0-9]+", " ", QUALIFIER.sub("", name).lower()).strip()
+    for pattern, replacement in PHRASE_ALIASES:
+        text = re.sub(rf"\b{pattern}\b", replacement, text)
+    return text
 
 
 def _stem(word: str) -> str:
@@ -401,24 +450,36 @@ def library_vocabulary() -> frozenset[str]:
 
 
 def _match_score(wanted: frozenset[str], candidate: frozenset[str]) -> float:
-    """F1 over shared words, discounting equipment the athlete didn't ask for."""
+    """F1 over shared words, discounting equipment on both sides: kit the
+    athlete didn't ask for is a small miss, and kit they did name matters
+    less than the movement ("DB RDL" is a Romanian deadlift first)."""
     shared = wanted & candidate
     if not shared:
         return 0.0
-    recall = len(shared) / len(wanted)
+
+    def weight(words: frozenset[str]) -> float:
+        return sum(0.5 if w in EQUIPMENT_WORDS else 1.0 for w in words)
+
+    recall = weight(shared) / weight(wanted)
     cost = sum(0.5 if w in EQUIPMENT_WORDS else 1.0 for w in candidate - wanted)
     precision = len(shared) / (len(shared) + cost)
     return 2 * recall * precision / (recall + precision)
 
 
-def best_garmin_match(name: str) -> tuple[tuple[str, str] | None, float]:
+def best_garmin_match(
+    name: str, known: frozenset[str] = frozenset(),
+) -> tuple[tuple[str, str] | None, float]:
     """The closest (category, exerciseName) in Garmin's library, and how sure we are.
 
     The last word of the name is the movement ("single-leg BRIDGE"), and a match
     that misses it isn't the same exercise however many other words it shares —
     without that rule "single-leg bridge", "single-leg circles" and "single-leg
     reach" all matched SINGLE_LEG_DIP. Exact matches modulo spacing are exempt,
-    since they're the same word ("clamshell" == CLAM_SHELLS)."""
+    since they're the same word ("clamshell" == CLAM_SHELLS).
+
+    `known` is the exerciseNames this athlete has actually logged: a close
+    match they already do beats a marginally closer one they never have, so
+    the same movement keeps one name across workouts and history lines up."""
     words = _words(name, split_compounds=True)
     if not words:
         return None, 0.0
@@ -435,12 +496,16 @@ def best_garmin_match(name: str) -> tuple[tuple[str, str] | None, float]:
             score = _match_score(wanted, candidate)
         if score < MIN_MATCH_SCORE:
             continue
-        # ties: prefer a category that names the movement (PLANK/PLANK over
-        # SUSPENSION/PLANK), then a movement category over a kit one, then the
-        # least-embellished name — and stay deterministic after that.
+        # ties: prefer what the athlete already logs, then a category the
+        # athlete named ("banded glute bridge"), then one that names the
+        # movement (PLANK/PLANK over SUSPENSION/PLANK), then a movement
+        # category over a kit one, then the least-embellished name.
+        category_words = frozenset(_words(category))
         rank = (
-            score,
-            bool(frozenset(_words(category)) & candidate),
+            min(score + (0.15 if exercise in known else 0.0), 1.0),
+            exercise in known,
+            bool(category_words & wanted),
+            bool(category_words & candidate),
             category not in KIT_CATEGORIES,
             -len(candidate),
             -len(exercise),
@@ -454,22 +519,49 @@ def nearest_garmin_exercise(name: str) -> tuple[str, str] | None:
     return best_garmin_match(name)[0]
 
 
-def classify_garmin_exercise(name: str) -> tuple[str | None, str | None]:
+def classify_garmin_exercise(
+    name: str, known: frozenset[str] = frozenset(),
+) -> tuple[str | None, str | None]:
     """(category, exerciseName) for a movement — either may be None."""
-    return _classify(name)[0]
+    return _classify(name, known)[0]
 
 
-def _classify(name: str) -> tuple[tuple[str | None, str | None], float]:
+def _classify(
+    name: str, known: frozenset[str] = frozenset(),
+) -> tuple[tuple[str | None, str | None], float]:
+    # A Garmin enum passed straight through (read off get_saved_workout or
+    # history) is already the answer.
+    if re.fullmatch(r"[A-Z0-9_]+", name.strip()):
+        for category, exercise, _, _ in exercise_library():
+            if exercise == name.strip():
+                return (category, exercise), 1.0
     normalized = _normalize(name)
     for needle, category, exercise in EXERCISE_OVERRIDES:
-        if needle in normalized:
+        if re.search(rf"\b{needle}s?\b", normalized):
             return (category, exercise), 1.0  # hand-verified; nothing to second-guess
-    matched, score = best_garmin_match(name)
+    matched, score = best_garmin_match(name, known)
     return (matched if matched else (None, None)), score
 
 
+def match_report(
+    name: str, known: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """How one step name resolves, for previews: the Garmin pair, a score,
+    and whether that's a sure thing, a guess, or no match at all."""
+    (category, exercise), score = _classify(name, known)
+    if category is None:
+        confidence = "none"
+    elif score >= CONFIDENT_MATCH_SCORE:
+        confidence = "confident"
+    else:
+        confidence = "guess"
+    return {"category": category, "exerciseName": exercise,
+            "score": round(score, 2), "confidence": confidence}
+
+
 def classify_all(
-    names: Iterable[str], resolver: "Resolver | None" = None
+    names: Iterable[str], resolver: "Resolver | None" = None,
+    known: frozenset[str] = frozenset(),
 ) -> dict[str, tuple[str | None, str | None]]:
     """Classify a whole session, handing anything doubtful to `resolver`.
 
@@ -480,7 +572,7 @@ def classify_all(
 
     `resolver` is the injected side effect — without one this is pure and offline,
     which is how the tests and every payload-shaping caller run it."""
-    scored = {name: _classify(name) for name in names}
+    scored = {name: _classify(name, known) for name in names}
     classified = {name: pair for name, (pair, _) in scored.items()}
     if not resolver:
         return classified
@@ -544,6 +636,58 @@ _STEP_TYPES: dict[str, dict[str, Any]] = {
 }
 
 
+_LAP_BUTTON = {"conditionTypeId": 1, "conditionTypeKey": "lap.button"}
+_REST_NAME = re.compile(
+    r"^\s*(rest|break)(\s*[\d:.]+\s*(s|secs?|seconds?|m|mins?|minutes?)?)?"
+    r"(\s+(between|after)\s+[\w\s]+)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def is_rest_name(name: str) -> bool:
+    """A step called "Rest" / "Rest 90s" / "Rest between sets" is a rest,
+    not an exercise — sent as an interval it shows as a work step on the
+    watch. ("Recovery jog" is a real recovery interval, not this.)"""
+    return bool(_REST_NAME.match(name))
+
+
+def rest_seconds_in_name(name: str) -> int | None:
+    """90 from "Rest 90s", 120 from "Rest 2 min", 90 from "Rest 1:30"."""
+    m = re.search(r"(\d+):(\d{2})", name)
+    if m:
+        return int(m[1]) * 60 + int(m[2])
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(m|mins?|minutes?)\b", name, re.I)
+    if m:
+        return round(float(m[1]) * 60)
+    m = re.search(r"(\d+)\s*(s|secs?|seconds?)?\b", name, re.I)
+    return int(m[1]) if m else None
+
+
+def rest_entry(order: int, seconds: int | None, name: str = "Rest") -> dict[str, Any]:
+    """Garmin's own rest step (stepTypeId 5): a countdown when `seconds` is
+    set, otherwise press-to-continue. Same shape as the rests in the
+    athlete's hand-built library workouts (rest as the last step inside each
+    repeat block)."""
+    return {
+        "type": "ExecutableStepDTO",
+        "stepOrder": order,
+        "stepType": {"stepTypeId": 5, "stepTypeKey": "rest"},
+        "endCondition": ({"conditionTypeId": 2, "conditionTypeKey": "time"}
+                         if seconds else dict(_LAP_BUTTON)),
+        "endConditionValue": seconds or None,
+        "description": name,
+    }
+
+
+def _rest_after(order: int, steps: list[Any]) -> tuple[list[dict[str, Any]], int]:
+    """The rest that follows a set/round, if any step asked for one: an int
+    is seconds, "tap" is press-to-continue. The last step's choice wins."""
+    wanted = next((s.rest for s in reversed(steps) if getattr(s, "rest", None)), None)
+    if wanted is None:
+        return [], order
+    return [rest_entry(order, None if wanted == "tap" else int(wanted))], order + 1
+
+
 def _build_entry(
     order: int,
     *,
@@ -570,8 +714,10 @@ def _build_entry(
     for the two ways this gets wrapped.
 
     End condition priority when more than one is set: reps, then distance_m,
-    then end_at_heart_rate_bpm, then time_sec (falling back to a 60s default
-    if none are set at all). Condition type IDs, all live-verified: 2 =
+    then end_at_heart_rate_bpm, then time_sec; with none set the step ends
+    when the athlete presses lap (conditionTypeId 1, "lap.button") — what
+    Garmin Connect itself does for an open-ended step, instead of an
+    arbitrary 60s timer. Condition type IDs, all live-verified: 2 =
     time, 3 = distance, 6 = heart.rate, 7 = iterations, 10 = reps — numeric
     id is mandatory; the value goes in step-level endConditionValue (meters
     for distance, bpm for heart rate). Whether Garmin treats the heart-rate
@@ -612,15 +758,7 @@ def _build_entry(
     the plain `description` instead; strength/mobility sessions still get
     classified since their steps really are Garmin exercise-library moves."""
     if self_paced_rest:
-        entry = {
-            "type": "ExecutableStepDTO",
-            "stepOrder": order,
-            "stepType": {"stepTypeId": 5, "stepTypeKey": "rest"},
-            "endCondition": {"conditionTypeId": 1, "conditionTypeKey": "lap.button"},
-            "endConditionValue": None,
-            "description": name,
-        }
-        return entry, order + 1
+        return rest_entry(order, None, name), order + 1
 
     if reps:
         end_condition = {"conditionTypeId": 10, "conditionTypeKey": "reps"}
@@ -631,9 +769,12 @@ def _build_entry(
     elif end_at_heart_rate_bpm is not None:
         end_condition = {"conditionTypeId": 6, "conditionTypeKey": "heart.rate"}
         end_value = end_at_heart_rate_bpm
-    else:
+    elif time_sec:
         end_condition = {"conditionTypeId": 2, "conditionTypeKey": "time"}
-        end_value = time_sec or 60
+        end_value = time_sec
+    else:
+        end_condition = dict(_LAP_BUTTON)
+        end_value = None
     entry = {
         "type": "ExecutableStepDTO",
         "stepOrder": order,
@@ -677,7 +818,12 @@ def _entry_from_step(
 ) -> tuple[dict[str, Any], int]:
     """_build_entry, but reading every field off an ExerciseStep-like object
     instead of a long parameter list — the shared adapter _emit_step and
-    _emit_superset both use."""
+    _emit_superset both use. A step *named* like a rest ("Rest 90s") is
+    sent as a real rest step, timed if it has duration_sec."""
+    if (not step.self_paced_rest and is_rest_name(step.exercise)
+            and not (step.reps or step.distance_m or step.end_at_heart_rate_bpm)):
+        seconds = step.duration_sec or rest_seconds_in_name(step.exercise)
+        return rest_entry(order, seconds, step.exercise), order + 1
     return _build_entry(
         order,
         name=step.exercise,
@@ -713,6 +859,8 @@ def _emit_step(
     express that."""
     entry, order = _entry_from_step(order, step, classified=classified, classify=classify)
     if step.sets > 1:
+        inner_order = order
+        rest, order = _rest_after(order + 1, [step])
         group = {
             "type": "RepeatGroupDTO",
             "stepOrder": entry["stepOrder"],
@@ -721,11 +869,11 @@ def _emit_step(
             "smartRepeat": False,
             "endCondition": {"conditionTypeId": 7, "conditionTypeKey": "iterations"},
             "endConditionValue": step.sets,
-            "workoutSteps": [{**entry, "stepOrder": order}],
+            "workoutSteps": [{**entry, "stepOrder": inner_order}, *rest],
         }
-        order += 1
         return [group], order
-    return [entry], order
+    rest, order = _rest_after(order, [step])
+    return [entry, *rest], order
 
 
 def _emit_superset(
@@ -753,6 +901,8 @@ def _emit_superset(
     for step in steps:
         entry, order = _entry_from_step(order, step, classified=classified, classify=classify)
         entries.append(entry)
+    rest, order = _rest_after(order, steps)
+    entries.extend(rest)
     group = {
         "type": "RepeatGroupDTO",
         "stepOrder": group_order,
@@ -816,7 +966,8 @@ def get_exercise_sets(user_id: int, activity_id: str) -> list[dict[str, Any]]:
 
 
 def build_strength_payload(
-    session: StructuredSession, resolver: "Resolver | None" = None
+    session: StructuredSession, resolver: "Resolver | None" = None,
+    known: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Garmin workout-API JSON for a composed session (verified schema).
 
@@ -826,7 +977,9 @@ def build_strength_payload(
     all, so they skip classification and go out as plain description-only
     steps (see _emit_step's classify flag)."""
     classify = session.kind in _TAXONOMY_CLASSIFIED_KINDS
-    classified = classify_all([s.exercise for s in session.steps], resolver) if classify else {}
+    names = [s.exercise for s in session.steps
+             if not s.self_paced_rest and not is_rest_name(s.exercise)]
+    classified = classify_all(names, resolver, known) if classify else {}
     steps: list[dict[str, Any]] = []
     order = 1
     for is_pyramid, segment in _split_pyramid_segments(session.steps):
@@ -1016,6 +1169,18 @@ def get_garmin_workout_detail(user_id: int, workout_id: str) -> dict[str, Any]:
     return api.get_workout_by_id(workout_id)
 
 
+def _known(user_id: int) -> frozenset[str]:
+    """The athlete's logged exercise names, best-effort (matching still
+    works without them)."""
+    from jim.tools.history import known_exercise_names
+
+    try:
+        return known_exercise_names(user_id)
+    except Exception:  # noqa: BLE001
+        log.warning("couldn't read known exercise names for user %s", user_id, exc_info=True)
+        return frozenset()
+
+
 def create_garmin_workout(user_id: int, session: StructuredSession) -> WorkoutRef:
     """Create a structured workout via the workout API (JSON path, NOT FIT upload).
 
@@ -1025,7 +1190,8 @@ def create_garmin_workout(user_id: int, session: StructuredSession) -> WorkoutRe
     from jim.tools.exercise_match import semantic_resolver  # deferred: needs db + LLM
 
     api = client(user_id)
-    payload = build_strength_payload(session, resolver=semantic_resolver(user_id))
+    payload = build_strength_payload(session, resolver=semantic_resolver(user_id),
+                                     known=_known(user_id))
     resp = api.upload_workout(payload)
     workout_id = str(resp.get("workoutId", ""))
     log.info("created garmin workout %s (%s)", workout_id, session.title)
@@ -1053,7 +1219,8 @@ def update_garmin_workout(user_id: int, workout_id: str, session: StructuredSess
     from jim.tools.exercise_match import semantic_resolver
 
     api = client(user_id)
-    payload = build_strength_payload(session, resolver=semantic_resolver(user_id))
+    payload = build_strength_payload(session, resolver=semantic_resolver(user_id),
+                                     known=_known(user_id))
     payload["workoutId"] = int(workout_id)
     resp = api.client.put(
         "connectapi", f"{api.garmin_workouts}/workout/{workout_id}", json=payload, api=True,

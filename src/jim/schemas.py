@@ -115,6 +115,11 @@ class ExerciseStep(BaseModel):
     # against a real account (see tools.garmin._build_entry).
     self_paced_rest: bool = False
 
+    # Rest after each set (or each round, for a superset): seconds for a
+    # countdown, "tap" for press-to-continue. Emitted as Garmin's own rest
+    # step inside the repeat block, the way hand-built workouts do it.
+    rest: int | Literal["tap"] | None = None
+
     # Garmin's own step role — a distinct stepType, not just descriptive
     # text. Every step defaulted to "interval" before; a real warmup/
     # cooldown/recovery block now shows correctly on the watch instead of

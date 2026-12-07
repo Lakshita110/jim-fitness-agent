@@ -428,3 +428,17 @@ def exercise_sets_since(user_id: int, since: date) -> list[dict[str, Any]]:
             " FROM exercise_sets WHERE user_id = %s AND day >= %s ORDER BY day",
             (user_id, since),
         ).fetchall())
+
+
+def known_exercise_names(user_id: int, days: int = 365) -> frozenset[str]:
+    """Garmin exerciseNames this athlete has logged in the last `days` — the
+    matcher prefers these, so one movement keeps one name across workouts."""
+    from jim.db import connect
+
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT exercise_name FROM exercise_sets"
+            " WHERE user_id = %s AND day >= CURRENT_DATE - %s AND exercise_name IS NOT NULL",
+            (user_id, days),
+        ).fetchall()
+    return frozenset(r["exercise_name"] for r in rows)

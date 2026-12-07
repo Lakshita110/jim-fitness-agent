@@ -1,11 +1,13 @@
 """Jim's Garmin MCP server — Claude is the coach; this gives it hands.
 
 Tools, by group:
-- read: get_readiness, get_exercise_history, get_recent_activities,
-  get_scheduled_workouts, list_saved_workouts, get_saved_workout
+- read: get_week_overview, get_readiness, get_exercise_history,
+  get_lift_trends, get_recent_activities, get_scheduled_workouts,
+  list_saved_workouts, get_saved_workout, preview_workout (dry run)
 - write: create_or_update_workout (one-off, dated, auto-scheduled),
+  plan_week (several one-offs, dry run first, all-or-nothing),
   save_to_library (permanent), update_workout (in place, by id),
-  schedule_workout, unschedule_day, delete_workout
+  schedule_workout, reschedule_workout, unschedule_day, delete_workout
 - maintenance: backfill_history, cleanup_old_adapted_workouts
 - memory: get_constraints / set_constraints — the one piece of Jim-side
   state (knee/ankle limits, standing rules, goals). Named/reusable
@@ -65,6 +67,29 @@ _KIND_ALIASES: dict[str, SessionKind] = {
     "walk": "walking",
     "hike": "hiking",
     "ruck": "rucking",
+    # Everyday names for sessions, so a natural word lands on the right
+    # Garmin sport rather than a 422. Gym-machine cardio is "conditioning"
+    # (Garmin's cardio_training); the machine itself is the step's exercise
+    # (rower, elliptical, bike...), which matches its own Garmin category.
+    "weights": "strength", "lifting": "strength", "gym": "strength",
+    "resistance": "strength", "bodyweight": "strength", "calisthenics": "strength",
+    "core": "strength", "circuit": "strength", "circuits": "strength",
+    "rehab": "mobility", "pt": "mobility", "physio": "mobility",
+    "physical_therapy": "mobility", "flexibility": "mobility", "stretch": "mobility",
+    "foam_rolling": "mobility", "recovery": "mobility",
+    "rowing": "conditioning", "row": "conditioning", "erg": "conditioning",
+    "elliptical": "conditioning", "stairs": "conditioning",
+    "stair_climber": "conditioning", "stairmaster": "conditioning",
+    "jump_rope": "conditioning", "boxing": "conditioning", "zone2": "conditioning",
+    "zone_2": "conditioning", "steady_state": "conditioning",
+    "intervals": "hiit", "tabata": "hiit", "emom": "hiit", "amrap": "hiit",
+    "crossfit": "hiit", "metcon": "hiit", "bootcamp": "hiit",
+    "jog": "running", "jogging": "running", "treadmill": "running",
+    "trail_run": "running", "trail_running": "running", "sprints": "running",
+    "spin": "cycling", "spinning": "cycling", "indoor_cycling": "cycling",
+    "biking": "cycling", "peloton": "cycling",
+    "pool": "swimming", "lap_swim": "swimming", "lap_swimming": "swimming",
+    "rest_day": "rest", "off": "rest",
 }
 
 _VALID_KINDS = (
@@ -77,7 +102,8 @@ _VALID_KINDS = (
 def _normalize_kind(kind: str) -> SessionKind:
     if kind in _VALID_KINDS:
         return kind  # type: ignore[return-value]
-    normalized = _KIND_ALIASES.get(kind.strip().lower())
+    key = "_".join(kind.strip().lower().replace("-", " ").split())
+    normalized = _KIND_ALIASES.get(key) or (key if key in _VALID_KINDS else None)
     if normalized is None:
         raise ToolError(
             f"unrecognized kind {kind!r} — use one of {', '.join(_VALID_KINDS)}"
@@ -219,6 +245,10 @@ def _to_steps(steps: list["StepIn"], kind: str) -> list[ExerciseStep]:
             raise ToolError(f"step {i} ({s.exercise}): distance_m must be positive")
         if s.weight_kg is not None and s.weight_kg < 0:
             raise ToolError(f"step {i} ({s.exercise}): weight_kg can't be negative")
+        if isinstance(s.rest, int) and not 5 <= s.rest <= 1800:
+            raise ToolError(
+                f"step {i} ({s.exercise}): rest must be 5-1800 seconds or \"tap\", got {s.rest}"
+            )
         for field in ("target_heart_rate_zone", "target_power_zone"):
             zone = getattr(s, field)
             if zone is not None and not 1 <= zone <= 10:
@@ -354,6 +384,11 @@ class StepIn(BaseModel):
     # Has no effect without a primary target set.
     secondary_target_cadence_min: float | None = None
     secondary_target_cadence_max: float | None = None
+    # Rest after each set (or each superset round): seconds for a countdown,
+    # or "tap" for press-to-continue. Lands as Garmin's real rest step at the
+    # end of the repeat block, the way hand-built workouts do it — prefer
+    # this over a separate step named "Rest".
+    rest: int | Literal["tap"] | None = None
 
 
 # --- read: history, readiness, calendar, workout library --------------------
@@ -690,6 +725,257 @@ def get_week_overview() -> dict:
 # --- write: create/schedule/unschedule ---------------------------------------
 
 
+# --- read: trends + previews -------------------------------------------------
+
+
+@mcp.tool
+def get_lift_trends(exercise: str | None = None, weeks: int = 12) -> list[dict]:
+    """Strength trends per lift over the last `weeks` (4-52): best set, an
+    estimated 1-rep max (Epley, from sets of 1-12 reps) and its change from
+    the start of the window, and sessions / best e1RM / volume per 4-week
+    block — in the lift's own unit (lb or kg). Pass `exercise` ("bench",
+    "goblet squat") to narrow to matching lifts. Use for "am I getting
+    stronger?", PR questions, and to back a progression call with numbers.
+    The 1RM is an estimate from rep sets, not a tested max — say so."""
+    from jim.tools.history import exercise_sets_since
+    from jim.tools.planning import lift_trends
+
+    weeks = _bounded(weeks, "weeks", 4, 52)
+    user_id = _current_user_id()
+    _ensure_history(user_id)
+    today = _user_today(user_id)
+    rows = exercise_sets_since(user_id, today - timedelta(weeks=weeks))
+    only = None
+    if exercise and exercise.strip():
+        needle = _garmin_exercise_key(exercise.strip())
+        words = [w for w in exercise.upper().replace("-", " ").split() if len(w) > 2]
+        names = {r.get("exercise_name") or "" for r in rows}
+        only = {n for n in names if n == needle or (words and all(w in n for w in words))}
+        if not only:
+            raise ToolError(
+                f"no logged sets matching {exercise!r} in the last {weeks} weeks —"
+                " try a broader name, or get_exercise_history"
+            )
+    return lift_trends(rows, today, weeks=weeks, only=only)
+
+
+def _session(title: str, kind: str, steps: list["StepIn"], notes: str, day: date,
+             ) -> StructuredSession:
+    title = title.strip()
+    if not title:
+        raise ToolError("title is empty")
+    normalized_kind = _normalize_kind(kind)
+    return StructuredSession(for_date=day, kind=normalized_kind, title=title,
+                             steps=_to_steps(steps, normalized_kind), rationale_summary=notes)
+
+
+def _preview(user_id: int, session: StructuredSession) -> dict:
+    """What a write would send, without sending it: the watch outline, how
+    every step name resolved, and anything doubtful."""
+    from jim.tools.garmin import (
+        _known,
+        build_strength_payload,
+        classify_all,
+        is_rest_name,
+        match_report,
+    )
+    from jim.tools.planning import match_warnings, watch_outline
+
+    known = _known(user_id)
+    try:
+        from jim.tools.exercise_match import semantic_resolver
+
+        resolver = semantic_resolver(user_id)
+    except Exception:  # noqa: BLE001 — the lexical match is still a fine preview
+        resolver = None
+    matches: list[dict] = []
+    final: dict = {}
+    if session.kind in ("strength", "mobility"):
+        names = list(dict.fromkeys(
+            s.exercise for s in session.steps
+            if not s.self_paced_rest and not is_rest_name(s.exercise)))
+        try:
+            final = classify_all(names, resolver, known)
+        except Exception:  # noqa: BLE001
+            log.warning("semantic match failed in preview", exc_info=True)
+            final = classify_all(names, None, known)
+        for name in names:
+            m = {"name": name, **match_report(name, known)}
+            if final.get(name) and final[name] != (m["category"], m["exerciseName"]):
+                m.update(category=final[name][0], exerciseName=final[name][1],
+                         confidence="ai_match")
+            matches.append(m)
+    # the resolver's answers are already in `final`; replay them, no 2nd call
+    payload = build_strength_payload(
+        session, known=known, resolver=lambda ns: {n: final[n] for n in ns if n in final},
+    )
+    return {
+        "title": session.title,
+        "date": session.for_date.isoformat(),
+        "sport": payload["sportType"]["sportTypeKey"],
+        "on_watch": watch_outline(payload),
+        "matches": matches,
+        "warnings": match_warnings([m for m in matches if m["confidence"] != "ai_match"]),
+    }
+
+
+@mcp.tool
+def preview_workout(title: str, kind: str, steps: list[StepIn], notes: str = "") -> dict:
+    """Dry run for any workout write: returns exactly what would land on the
+    watch — one line per step, repeat blocks as "3× [ ... ]", rests shown —
+    plus how each exercise name resolved to Garmin's library (confident /
+    guess / ai_match / none) and warnings for anything doubtful. Writes
+    nothing. Use it to check a draft's names and structure before showing
+    it to the athlete, and whenever a name is unusual. Same arguments as
+    save_to_library."""
+    user_id = _current_user_id()
+    return _preview(user_id, _session(title, kind, steps, notes, _user_today(user_id)))
+
+
+# --- write: week plans and moves ---------------------------------------------
+
+
+class SessionIn(BaseModel):
+    for_date: str
+    title: str
+    kind: str
+    steps: list[StepIn] = []
+    notes: str = ""
+
+
+def _calendar_titles(user_id: int, start: date, end: date) -> dict[date, list[str]]:
+    from jim.tools.garmin import get_scheduled_workouts as _get
+
+    out: dict[date, list[str]] = {}
+    for item in _get(user_id, start, end):
+        out.setdefault(item["date"], []).append(item["title"])
+    return out
+
+
+@mcp.tool
+def plan_week(sessions: list[SessionIn], dry_run: bool = True) -> dict:
+    """Draft (and, on an explicit yes, push) several one-off sessions at
+    once — e.g. Mon/Wed/Fri for next week. Each session is a dated
+    create_or_update_workout (same title prefix, step fields and cleanup).
+
+    With dry_run=True (the default) nothing is written: you get each
+    session's watch outline and name matches, sets per muscle group for the
+    week, and checks — back-to-back hard days for the same muscles, weekly
+    sets past ~20 for a group, two sessions on a day, days that already have
+    something on the Garmin calendar. Show that to the athlete first.
+
+    With dry_run=False — only after the athlete has clearly said to push
+    this plan — every session is created and scheduled. It's all or
+    nothing: if any one fails, the ones already created are deleted again
+    and the error says what failed. Past dates or a span over two weeks are
+    refused either way."""
+    from jim.tools.garmin import create_garmin_workout, delete_garmin_workout
+    from jim.tools.garmin import schedule_workout as schedule_garmin_workout
+    from jim.tools.planning import check_week, week_summary
+
+    if not sessions:
+        raise ToolError("sessions is empty")
+    if len(sessions) > 10:
+        raise ToolError("at most 10 sessions per call — plan one week at a time")
+    user_id = _current_user_id()
+    today = _user_today(user_id)
+    built = []
+    for i, s in enumerate(sessions, 1):
+        day = _parse_date(s.for_date, f"sessions[{i}].for_date")
+        title = s.title.strip()
+        if title.startswith(ADAPTED_WORKOUT_PREFIX):
+            title = title[len(ADAPTED_WORKOUT_PREFIX):]
+        try:
+            built.append(_session(f"{ADAPTED_WORKOUT_PREFIX}{title}" if title else "",
+                                  s.kind, s.steps, s.notes, day))
+        except ToolError as e:
+            raise ToolError(f"session {i} ({s.title!r}): {e}") from e
+
+    days = [b.for_date for b in built]
+    calendar = _best_effort(user_id, "calendar", _calendar_titles, min(days), max(days))
+    errors, warnings = check_week(built, calendar if isinstance(calendar, dict)
+                                  and "unavailable" not in calendar else {},
+                                  today, _garmin_exercise_key)
+    if isinstance(calendar, dict) and "unavailable" in calendar:
+        warnings.append("couldn't read the Garmin calendar to check for clashes")
+    if errors:
+        raise ToolError("; ".join(errors))
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "sessions": [_preview(user_id, b) for b in built],
+            "sets_per_muscle_group": week_summary(built, _garmin_exercise_key),
+            "warnings": warnings,
+            "next": ("show this to the athlete; call again with dry_run=false only on"
+                     " an explicit yes"),
+        }
+
+    created: list[tuple[str, StructuredSession]] = []
+    try:
+        for b in built:
+            with _garmin(user_id, f"create {b.title!r}"):
+                ref = create_garmin_workout(user_id, b)
+            created.append((ref.workout_id, b))
+            with _garmin(user_id, f"schedule {b.title!r} on {b.for_date}"):
+                schedule_garmin_workout(user_id, ref.workout_id, b.for_date)
+    except ToolError as e:
+        undone = []
+        for wid, _ in created:
+            try:
+                delete_garmin_workout(user_id, wid)
+                undone.append(wid)
+            except Exception:  # noqa: BLE001
+                log.warning("rollback: couldn't delete %s", wid, exc_info=True)
+        left = [wid for wid, _ in created if wid not in undone]
+        tail = ("nothing was left behind" if not left else
+                f"workouts {', '.join(left)} couldn't be removed — delete_workout them")
+        raise ToolError(f"{e}; rolled back the {len(undone)} already created, {tail}") from e
+    for wid, b in created:
+        _remember("plan_week", memory.record_plan, user_id, wid, b)
+    return {
+        "dry_run": False,
+        "created": [{"workout_id": wid, "title": b.title, "scheduled_for": b.for_date.isoformat()}
+                    for wid, b in created],
+        "warnings": warnings,
+    }
+
+
+@mcp.tool
+def reschedule_workout(workout_id: str, from_date: str, to_date: str) -> dict:
+    """Move a planned workout from one day to another in one step — takes it
+    off `from_date`'s calendar and puts it on `to_date`, keeping Jim's
+    plan-vs-done record in step. If putting it on the new day fails, it's
+    put back on the old day. Only on an explicit ask to move a session."""
+    from jim.tools.garmin import clear_schedule
+    from jim.tools.garmin import schedule_workout as _schedule
+
+    wid = _parse_workout_id(workout_id)
+    src, dst = _parse_date(from_date, "from_date"), _parse_date(to_date, "to_date")
+    if src == dst:
+        raise ToolError("from_date and to_date are the same day")
+    user_id = _current_user_id()
+    with _garmin(user_id, f"take workout {wid} off {src}"):
+        removed = clear_schedule(user_id, src, wid)
+    if not removed:
+        raise ToolError(f"workout {wid} isn't on the calendar on {src} — check"
+                        " get_scheduled_workouts for the right day")
+    try:
+        with _garmin(user_id, f"schedule workout {wid} on {dst}"):
+            _schedule(user_id, wid, dst)
+    except ToolError as e:
+        try:
+            _schedule(user_id, wid, src)
+            note = f"it's back on {src}, nothing changed"
+        except Exception:  # noqa: BLE001
+            note = f"it's now on NEITHER day — schedule_workout {wid} on {src} to restore it"
+        raise ToolError(f"{e}; {note}") from e
+    _remember("reschedule", memory.cancel_plans, user_id, [wid], on=src)
+    _remember("reschedule", _record_scheduled, user_id, wid, dst)
+    return {"ok": True, "workout_id": wid, "title": removed[0].get("title"),
+            "from": src.isoformat(), "to": dst.isoformat()}
+
+
 @mcp.tool
 def create_or_update_workout(
     for_date: str, title: str, kind: str, steps: list[StepIn], notes: str = "",
@@ -737,12 +1023,15 @@ def create_or_update_workout(
     this — reach for it only when a block is genuinely nested, not for an
     ordinary superset (that's superset_group alone).
 
-    For a rest step the athlete advances past with a tap rather than a
-    fixed timer, set `self_paced_rest=True` on that step — Garmin's actual
-    press-to-continue rest type, not a timed interval standing in for one.
-    reps/duration_sec/weight_kg are ignored on that step. Works inside a
-    superset_group too (e.g. exercise, exercise, self-paced rest, all
-    sharing one round).
+    Rests: set `rest` on a step — seconds (`rest=90`) for a countdown, or
+    "tap" for press-to-continue — and a real Garmin rest step follows each
+    set (inside the repeat block, so 3 sets get 3 rests); on a superset, put
+    it on the last step of the group and it comes once per round. That's
+    the same shape as the athlete's hand-built workouts. A separate step
+    named "Rest" / "Rest 90s" is also turned into a real rest (timed from
+    duration_sec or the name), and `self_paced_rest=True` still works, but
+    `rest` is the clean way. A step with no reps/duration/distance ends on a
+    lap press rather than a made-up timer.
 
     Other per-step options, all optional:
     - `role`: "warmup", "cooldown", "recovery", "other", or "main" instead
