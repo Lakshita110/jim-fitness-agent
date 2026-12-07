@@ -183,7 +183,7 @@ def lift_trends(
     rows = [r for r in rows if r["day"] >= start]
     out = []
     for name, sessions in summarize_sessions(rows).items():
-        if is_drill(name) or (only is not None and name not in only):
+        if is_drill(name) or name == "UNKNOWN" or (only is not None and name not in only):
             continue
         loaded = [s["top_kg"] for s in sessions if s["top_kg"]]
         unit = detect_unit(loaded[-1:]) if loaded else None

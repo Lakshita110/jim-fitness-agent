@@ -161,8 +161,11 @@ def test_lift_trends_reports_e1rm_change_in_the_athletes_unit(monkeypatch):
                   [10, 10])  # 10 lb
             + _sets(TODAY - timedelta(days=3), "NEUTRAL_GRIP_DUMBBELL_BENCH_PRESS", 5.69,
                     [12, 12])  # 12.5 lb
-            + _sets(TODAY - timedelta(days=3), "ARM_CIRCLES", None, [10]))
+            + _sets(TODAY - timedelta(days=3), "ARM_CIRCLES", None, [10])
+            + _sets(TODAY - timedelta(days=3), "UNKNOWN", 40.0, [10]))
     monkeypatch.setattr(history, "exercise_sets_since", lambda u, s: rows)
+    assert [t["exercise"] for t in _fn(m.get_lift_trends)()] == [
+        "NEUTRAL_GRIP_DUMBBELL_BENCH_PRESS"]  # no warm-up drills, no UNKNOWN
     (bench,) = _fn(m.get_lift_trends)(exercise="bench")
     assert bench["unit"] == "lb"
     assert bench["best_set"] == {"date": "2026-12-04", "load": "12.5 lb", "reps": 12}
