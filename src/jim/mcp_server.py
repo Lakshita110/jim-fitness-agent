@@ -694,7 +694,12 @@ def get_week_overview() -> dict:
         hold = f"readiness says \"{readiness.get('headline')}\""
     elif acwr is not None and acwr > 1.3:
         hold = f"load is high this week (ACWR {acwr})"
-    progression = progression_report(sets, planned, today, hold)
+    # what the watch logged after each strength session (RPE / feel), by day
+    effort: dict[date, dict[str, Any]] = {}
+    for a in activities_between(user_id, today - timedelta(days=56), today):
+        if a.get("rpe") or a.get("feel"):
+            effort[a["day"]] = {"rpe": a.get("rpe"), "feel": a.get("feel")}
+    progression = progression_report(sets, planned, today, hold, effort=effort)
 
     return {
         "as_of": today.isoformat(),
@@ -705,7 +710,8 @@ def get_week_overview() -> dict:
         "last_7_days": {
             "activities": [
                 {"date": a["day"].isoformat(), "type": a["type"],
-                 "minutes": round(float(a["duration_min"] or 0))}
+                 "minutes": round(float(a["duration_min"] or 0)),
+                 **{k: a[k] for k in ("rpe", "feel", "notes") if a.get(k)}}
                 for a in activities
             ],
             "planned_vs_done": reviewed,

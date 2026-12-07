@@ -235,3 +235,29 @@ def test_lower_body_increases_carry_a_caution():
 def test_single_rep_target_prints_as_one_number():
     s = _suggest([(9.06, [10, 10])], rep_range=(12, 12))
     assert s["target_reps"] == "12"
+
+
+# --- the athlete's own post-session rating from the watch -----------------------
+
+
+def test_a_session_rated_rpe_9_holds_the_increase():
+    rows = _sets(D, "SEATED_CABLE_ROW", [12, 12, 12], 18.12)
+    s = p.suggest_next("SEATED_CABLE_ROW", p.summarize_sessions(rows)["SEATED_CABLE_ROW"],
+                       (8, 12), effort={D: {"rpe": 9, "feel": "weak"}})
+    assert s["action"] == "hold" and "RPE 9" in s["reason"] and s["next_load"] == "40 lb"
+    assert s["history"][-1]["rpe"] == 9
+
+
+def test_an_easy_session_one_rep_short_steps_up():
+    rows = _sets(D, "SEATED_CABLE_ROW", [11, 11, 11], 18.12)
+    sessions = p.summarize_sessions(rows)["SEATED_CABLE_ROW"]
+    assert p.suggest_next("SEATED_CABLE_ROW", sessions, (8, 12))["action"] == "add_reps"
+    s = p.suggest_next("SEATED_CABLE_ROW", sessions, (8, 12), effort={D: {"rpe": 6}})
+    assert s["action"] == "increase" and s["next_load"] == "45 lb"
+
+
+def test_feeling_very_weak_also_holds():
+    rows = _sets(D, "LEG_PRESS", [12, 12], 47.0)
+    s = p.suggest_next("LEG_PRESS", p.summarize_sessions(rows)["LEG_PRESS"], (8, 12),
+                       effort={D: {"rpe": None, "feel": "very_weak"}})
+    assert s["action"] == "hold" and "felt very weak" in s["reason"]

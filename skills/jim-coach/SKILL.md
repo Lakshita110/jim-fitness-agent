@@ -47,6 +47,12 @@ forward:
   "increase" still needs the constraints' OK
 - rep counts come from the watch and are often off by a few — when a
   suggestion hinges on them, ask how the sets actually felt
+- the athlete's own post-workout rating from the watch (RPE 1-10, "how did
+  it feel", any notes typed on the activity) is pulled in and shown on
+  activities and in each lift's history; the suggestions already use it (a
+  session rated RPE 9-10 holds an increase, an RPE 6-or-under session one
+  rep short steps up). Cite it ("you rated Tuesday a 9") — it's their own
+  words about the session, so it outranks a guess from the numbers
 - loads are in the athlete's own unit (lb or kg, per exercise) — propose
   them that way
 - present the changes as a draft; to apply new weights to a library

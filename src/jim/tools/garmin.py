@@ -121,6 +121,34 @@ def body_battery_recovered(stats: dict) -> int | None:
     return None
 
 
+_FEEL = {0: "very_weak", 25: "weak", 50: "normal", 75: "strong", 100: "very_strong"}
+
+
+def parse_effort(raw: dict[str, Any]) -> tuple[int | None, str | None]:
+    """(RPE 1-10, feel) from an activity's directWorkoutRpe (stored 10-100)
+    and directWorkoutFeel (0/25/50/75/100) — what the watch asks at the end
+    of a session. Accepts a list item or a detail's summaryDTO."""
+    rpe_raw, feel_raw = raw.get("directWorkoutRpe"), raw.get("directWorkoutFeel")
+    rpe = max(1, min(10, round(float(rpe_raw) / 10))) if rpe_raw else None
+    feel = None
+    if feel_raw is not None:
+        feel = _FEEL[min(_FEEL, key=lambda k: abs(k - float(feel_raw)))]
+    return rpe, feel
+
+
+def _effort(api: Any, raw: dict[str, Any]) -> tuple[int | None, str | None]:
+    """The list endpoint may not carry the effort fields; the activity's own
+    summary does. One extra call, only when the list didn't have them."""
+    if "directWorkoutRpe" in raw or "directWorkoutFeel" in raw:
+        return parse_effort(raw)
+    try:
+        detail = api.get_activity(raw.get("activityId")) or {}
+    except Exception:  # noqa: BLE001 — effort is a nicety; the activity still counts
+        log.warning("couldn't read effort for activity %s", raw.get("activityId"), exc_info=True)
+        return None, None
+    return parse_effort(detail.get("summaryDTO") or detail)
+
+
 def get_garmin_today(user_id: int, day: date) -> GarminToday:
     """Activities + recovery for `day`. Computation done here; returns summary."""
     api = client(user_id)
@@ -128,12 +156,16 @@ def get_garmin_today(user_id: int, day: date) -> GarminToday:
 
     activities = []
     for raw in api.get_activities_by_date(iso, iso) or []:
+        rpe, feel = _effort(api, raw)
         activities.append(
             ActivitySummary(
                 activity_id=str(raw.get("activityId", "")),
                 type=str(raw.get("activityType", {}).get("typeKey", "unknown")),
                 duration_min=round(float(raw.get("duration") or 0) / 60, 1),
                 training_load=raw.get("activityTrainingLoad"),
+                notes=(raw.get("description") or "").strip(),
+                rpe=rpe,
+                feel=feel,
             )
         )
 
@@ -240,7 +272,9 @@ def backfill_history(user_id: int, today: date, days: int = 90) -> None:
                     "INSERT INTO garmin_activities (user_id, activity_id, day, type,"
                     " duration_min, training_load, summary)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s)"
-                    " ON CONFLICT (user_id, activity_id) DO NOTHING",
+                    " ON CONFLICT (user_id, activity_id) DO UPDATE SET type=EXCLUDED.type,"
+                    " duration_min=EXCLUDED.duration_min,"
+                    " training_load=EXCLUDED.training_load, summary=EXCLUDED.summary",
                     (user_id, act.activity_id, day, act.type, act.duration_min,
                      act.training_load, act.model_dump_json()),
                 )

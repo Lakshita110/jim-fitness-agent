@@ -27,6 +27,11 @@ class ActivitySummary(BaseModel):
     duration_min: float
     training_load: float | None = None
     notes: str = ""
+    # What the athlete logged on the watch after the session: Garmin's
+    # perceived-effort prompt (1-10) and "how did it feel" (very_weak ..
+    # very_strong). None when they skipped it.
+    rpe: int | None = None
+    feel: str | None = None
 
 
 class GarminToday(BaseModel):

@@ -83,7 +83,9 @@ def sync_today(user_id: int) -> None:
             conn.execute(
                 "INSERT INTO garmin_activities (user_id, activity_id, day, type,"
                 " duration_min, training_load, summary) VALUES (%s, %s, %s, %s, %s, %s, %s)"
-                " ON CONFLICT (user_id, activity_id) DO NOTHING",
+                " ON CONFLICT (user_id, activity_id) DO UPDATE SET type=EXCLUDED.type,"
+                " duration_min=EXCLUDED.duration_min,"
+                " training_load=EXCLUDED.training_load, summary=EXCLUDED.summary",
                 (user_id, act.activity_id, today, act.type, act.duration_min,
                  act.training_load, act.model_dump_json()),
             )

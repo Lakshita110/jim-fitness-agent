@@ -339,6 +339,18 @@ def exercise_history(user_id: int, exercise: str, days: int = 180) -> str:
     return summarize_exercise_history(rows)
 
 
+def effort_text(a: dict[str, Any]) -> str:
+    """ " — RPE 8, felt strong, "left knee ok"" from what the watch logged."""
+    bits = []
+    if a.get("rpe"):
+        bits.append(f"RPE {a['rpe']}")
+    if a.get("feel"):
+        bits.append(f"felt {a['feel'].replace('_', ' ')}")
+    if a.get("notes"):
+        bits.append(f'"{a["notes"]}"')
+    return f" — {', '.join(bits)}" if bits else ""
+
+
 def workout_history(user_id: int, days: int = 14) -> str:
     """Recent workouts + adherence (DB-backed tool for the coach)."""
     from jim.db import connect
@@ -346,7 +358,8 @@ def workout_history(user_id: int, days: int = 14) -> str:
     since = date.today() - timedelta(days=days)
     with connect() as conn:
         acts = conn.execute(
-            "SELECT day, type, duration_min FROM garmin_activities"
+            "SELECT day, type, duration_min, (summary->>'rpe')::int AS rpe,"
+            " summary->>'feel' AS feel, summary->>'notes' AS notes FROM garmin_activities"
             " WHERE user_id = %s AND day >= %s ORDER BY day DESC",
             (user_id, since),
         ).fetchall()
@@ -357,7 +370,7 @@ def workout_history(user_id: int, days: int = 14) -> str:
             (user_id, since),
         ).fetchall()
     lines = [
-        f"{a['day']}: {a['type']} ({a['duration_min']:.0f} min)" for a in acts
+        f"{a['day']}: {a['type']} ({a['duration_min']:.0f} min){effort_text(a)}" for a in acts
     ] or ["(no activities recorded)"]
     if outcomes:
         lines.append("Plan adherence:")
@@ -407,12 +420,15 @@ def last_rotation_key(
 
 def activities_between(user_id: int, start: date, end: date) -> list[dict[str, Any]]:
     """Recorded Garmin activities in [start, end] (DB, synced nightly and on
-    live reads): day, activity_id, type, duration_min."""
+    live reads): day, activity_id, type, duration_min, and the athlete's own
+    post-workout rpe/feel/notes from the watch when they logged them."""
     from jim.db import connect
 
     with connect() as conn:
         return list(conn.execute(
-            "SELECT day, activity_id, type, duration_min FROM garmin_activities"
+            "SELECT day, activity_id, type, duration_min,"
+            " (summary->>'rpe')::int AS rpe, summary->>'feel' AS feel,"
+            " summary->>'notes' AS notes FROM garmin_activities"
             " WHERE user_id = %s AND day BETWEEN %s AND %s ORDER BY day",
             (user_id, start, end),
         ).fetchall())

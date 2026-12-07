@@ -142,10 +142,20 @@ def suggest_next(
     rep_range: tuple[int, int] | None,
     hold_increases: str | None = None,
     planned_hold: bool = False,
+    effort: dict[date, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One exercise's recommendation for next week. `sessions` oldest first.
     `hold_increases` is a reason string when this week's load/recovery says
-    not to add weight anywhere (increases become holds, deloads still apply)."""
+    not to add weight anywhere (increases become holds, deloads still apply).
+    `effort` is the athlete's own post-session RPE/feel by day, from the
+    watch: a last session rated 9-10 (or "very weak") holds an increase, and
+    one rated 6 or under lets an almost-there session (one rep short of the
+    top) step up."""
+    effort = effort or {}
+    last_effort = effort.get(sessions[-1]["day"]) or {}
+    rpe = last_effort.get("rpe")
+    too_hard = (rpe is not None and rpe >= 9) or last_effort.get("feel") == "very_weak"
+    easy = rpe is not None and rpe <= 6
     lo, hi = rep_range or DEFAULT_REP_RANGE
     last = sessions[-1]
     prev = sessions[-2] if len(sessions) > 1 else None
@@ -171,6 +181,7 @@ def suggest_next(
                 "load": _fmt_load(s["top_kg"]),
                 "reps": s["reps"] or None,
                 **({"hold_sec": s["duration_sec"]} if s["duration_sec"] else {}),
+                **{k: v for k, v in (effort.get(s["day"]) or {}).items() if v},
             }
             for s in sessions[-4:]
         ],
@@ -178,6 +189,11 @@ def suggest_next(
 
     def result(action: str, reason: str, load: float | None = None,
                reps: str | None = None, **extra: Any) -> dict[str, Any]:
+        if action == "increase" and too_hard and not hold_increases:
+            felt = f"RPE {rpe}" if rpe is not None else "felt very weak"
+            action, reason = "hold", f"{reason} — but you rated it {felt}, so repeat the load"
+            load = to_unit(last["top_kg"], unit) if last["top_kg"] else None
+            reps = reps and rng
         if action == "increase" and hold_increases:
             action, reason = "hold", f"{reason} — but {hold_increases}, so hold this week"
             load = to_unit(last["top_kg"], unit) if last["top_kg"] else None
@@ -225,7 +241,12 @@ def suggest_next(
 
     load_now = to_unit(last["top_kg"], unit)
     step = load_step(load_now, unit)
-    if reps_now >= hi:
+    if reps_now >= hi or (easy and reps_now >= hi - 1):
+        if reps_now < hi:
+            return result("increase",
+                          f"median {reps_now:g} reps at {load_now:g} {unit}, one short of {hi},"
+                          f" but you rated it RPE {rpe} — room to step up",
+                          load=load_now + step, reps=rng)
         return result("increase",
                       f"median {reps_now:g} reps at {load_now:g} {unit} hit the top of {rng}",
                       load=load_now + step, reps=rng)
@@ -261,6 +282,7 @@ def progression_report(
     as_of: date,
     hold_increases: str | None,
     recent_days: int = 21,
+    effort: dict[date, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Suggestions for every exercise trained in the last `recent_days`,
     most recently trained first. `planned` maps a Garmin exercise name
@@ -277,7 +299,8 @@ def progression_report(
         target = p.get("reps")
         rep_range = (max(target - 4, 1), target) if target else None
         entry = suggest_next(name, sessions, rep_range, hold_increases,
-                             planned_hold=bool(p.get("duration_sec")) and not target)
+                             planned_hold=bool(p.get("duration_sec")) and not target,
+                             effort=effort)
         if is_stalled(sessions):
             entry["stalled"] = True
         out.append(entry)

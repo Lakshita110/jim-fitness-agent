@@ -37,8 +37,8 @@ lives in `skills/jim-coach/SKILL.md` instead of a code guardrail.
 | `src/jim/config.py`, `db.py`, `auth.py`, `crypto.py` | Settings, Postgres/`kv`, auth, at-rest credential encryption | active |
 | `src/jim/tools/garmin.py` | Garmin reads/writes + workout scheduling + exercise-taxonomy matching (gym-shorthand aliases, hand-verified overrides, the athlete's own logged names preferred) + real rest steps (`rest` per step, inside each repeat block) | active |
 | `src/jim/tools/exercise_match.py` | LLM fallback for unmatched exercise names, validated against the vendored taxonomy | active |
-| `src/jim/tools/history.py` | Deterministic features + readiness read | active |
-| `src/jim/tools/progression.py` | Pure next-week load suggestions (double progression in the athlete's own lb/kg unit, noisy-rep tolerant, held back in high-load weeks) and workout-change flags; feeds `get_week_overview` | active |
+| `src/jim/tools/history.py` | Deterministic features + readiness read; activity reads carry the watch's post-workout RPE/feel/notes (stored in `garmin_activities.summary`, re-synced on conflict) | active |
+| `src/jim/tools/progression.py` | Pure next-week load suggestions (double progression in the athlete's own lb/kg unit, noisy-rep tolerant, held back in high-load weeks and after a session the athlete rated RPE 9+ on the watch) and workout-change flags; feeds `get_week_overview` | active |
 | `src/jim/tools/planning.py` | Pure helpers for `preview_workout`/`plan_week`/`get_lift_trends`: watch outline of a built payload, week checks (back-to-back hard days per muscle group, weekly set cap, calendar clashes), Epley e1RM trends | active |
 | `src/jim/tools/research.py` | Corpus/Tavily research (`research_training`) | needs-review — not exposed as an MCP tool in `mcp_server.py`; nothing calls it now that `coach.py` is gone, see Unresolved |
 | `src/jim/tools/memory.py` | Planned-vs-done records: every MCP write that schedules a workout records a `suggestions` row linked to its Garmin workout_id (`record_plan`); edits/unschedules/deletes keep it in step (`update_plan`, `cancel_plans`). Read by `get_week_overview` and `jobs/reconcile.py` | active |
