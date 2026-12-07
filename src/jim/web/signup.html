@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join Jim</title>
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#dcdad5;
+          --accent:#2f6f4f; --err:#b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151517; --card:#1f1f22; --ink:#ececee; --muted:#9a9aa0; --line:#34343a;
+            --accent:#6cc39a; --err:#ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+         display:flex; justify-content:center; padding:48px 16px; }
+  main { width:100%; max-width:420px; }
+  h1 { font-size:28px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px;
+            padding:20px; }
+  .steps { display:flex; gap:6px; margin-bottom:16px; }
+  .steps span { flex:1; height:4px; border-radius:2px; background:var(--line); }
+  .steps span.on { background:var(--accent); }
+  h2 { font-size:18px; margin:0 0 4px; }
+  p.hint { color:var(--muted); font-size:14px; margin:0 0 16px; }
+  label { display:block; font-size:14px; margin:12px 0 4px; }
+  input { width:100%; padding:10px 12px; font:inherit; color:inherit; background:transparent;
+          border:1px solid var(--line); border-radius:8px; }
+  input:focus { outline:2px solid var(--accent); outline-offset:-1px; }
+  button { margin-top:18px; width:100%; padding:11px; font:inherit; font-weight:600;
+           border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .link { background:none; color:var(--accent); width:auto; padding:0; margin-top:12px;
+          font-weight:400; }
+  .err { color:var(--err); font-size:14px; margin-top:12px; min-height:1em; }
+  code { display:block; word-break:break-all; font-size:13px; padding:10px;
+         border:1px solid var(--line); border-radius:8px; margin-top:8px; }
+  ol { padding-left:20px; margin:12px 0 0; }
+  li { margin-bottom:8px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Jim</h1>
+  <p class="sub">Your Garmin-connected training coach, inside Claude.</p>
+  <section>
+    <div class="steps"><span id="s1" class="on"></span><span id="s2"></span><span id="s3"></span></div>
+
+    <form id="account">
+      <h2 id="acctTitle">Create your account</h2>
+      <p class="hint">Email and a password for Jim itself (not your Garmin login).</p>
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="email" required>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="new-password" minlength="8" required>
+      <button type="submit">Continue</button>
+      <button type="button" class="link" id="toggle">Already have an account? Log in</button>
+    </form>
+
+    <form id="garmin" hidden>
+      <h2>Connect Garmin</h2>
+      <p class="hint">Your Garmin Connect login. It's stored encrypted and only used to read
+        your training and put workouts on your watch.</p>
+      <label for="gEmail">Garmin email</label>
+      <input id="gEmail" type="email" autocomplete="off" required>
+      <label for="gPassword">Garmin password</label>
+      <input id="gPassword" type="password" autocomplete="off" required>
+      <button type="submit">Connect</button>
+    </form>
+
+    <form id="mfa" hidden>
+      <h2>Garmin verification code</h2>
+      <p class="hint">Garmin just sent you a code. Enter it here.</p>
+      <label for="code">Code</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" required>
+      <button type="submit">Verify</button>
+    </form>
+
+    <div id="done" hidden>
+      <h2>You're in</h2>
+      <p class="hint">Add Jim to Claude with this connector URL. It's your personal key —
+        don't share it.</p>
+      <code id="url"></code>
+      <button type="button" id="copy">Copy URL</button>
+      <ol>
+        <li>In Claude: Settings → Connectors → Add custom connector, paste the URL.</li>
+        <li>Add the jim-coach skill you were sent (Settings → Capabilities → Skills).</li>
+        <li>Tell Jim about any injuries or limits before your first plan.</li>
+      </ol>
+    </div>
+
+    <div class="err" id="err" role="alert"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let mode = "signup", token = "";
+
+function show(step) {
+  for (const id of ["account", "garmin", "mfa", "done"]) $(id).hidden = id !== step;
+  const n = {account: 1, garmin: 2, mfa: 2, done: 3}[step];
+  ["s1", "s2", "s3"].forEach((s, i) => $(s).classList.toggle("on", i < n));
+  $("err").textContent = "";
+}
+
+async function post(path, body, form) {
+  const btn = form.querySelector("button[type=submit]");
+  btn.disabled = true; $("err").textContent = "";
+  try {
+    const r = await fetch(path, {method: "POST", credentials: "same-origin",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const d = data.detail;
+      throw new Error(typeof d === "string" ? d : (d && d[0] && d[0].msg) || "Something went wrong");
+    }
+    return data;
+  } catch (e) { $("err").textContent = e.message; return null; }
+  finally { btn.disabled = false; }
+}
+
+function finish() {
+  $("url").textContent = location.origin + "/mcp/?token=" + token;
+  show("done");
+}
+
+$("toggle").onclick = () => {
+  mode = mode === "signup" ? "login" : "signup";
+  $("acctTitle").textContent = mode === "signup" ? "Create your account" : "Log in";
+  $("toggle").textContent = mode === "signup" ? "Already have an account? Log in"
+                                              : "New here? Create an account";
+  $("password").autocomplete = mode === "signup" ? "new-password" : "current-password";
+};
+
+$("account").onsubmit = async (e) => {
+  e.preventDefault();
+  const data = await post("/auth/" + mode,
+    {email: $("email").value, password: $("password").value}, e.target);
+  if (!data) return;
+  token = data.token;
+  if (mode === "login") {
+    const s = await fetch("/api/garmin/status", {credentials: "same-origin"})
+      .then((r) => r.json()).catch(() => ({}));
+    if (s.connected) return finish();
+  }
+  show("garmin");
+};
+
+$("garmin").onsubmit = async (e) => {
+  e.preventDefault();
+  const data = await post("/settings/garmin/connect",
+    {garmin_email: $("gEmail").value, garmin_password: $("gPassword").value}, e.target);
+  if (!data) return;
+  data.mfa_required ? show("mfa") : finish();
+};
+
+$("mfa").onsubmit = async (e) => {
+  e.preventDefault();
+  const data = await post("/settings/garmin/mfa", {mfa_code: $("code").value.trim()}, e.target);
+  if (data) finish();
+};
+
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("url").textContent); $("copy").textContent = "Copied"; }
+  catch { $("copy").textContent = "Select and copy the URL above"; }
+};
+</script>
+</body>
+</html>

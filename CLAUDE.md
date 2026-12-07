@@ -10,9 +10,10 @@ writes a plan itself; workouts reach the watch only when Claude is explicitly
 asked to push one.
 Not a product — real accounts and real per-user isolation, but one deployment,
 one Postgres, one operator.
-Backend-only: this is a pure JSON API with no HTML/frontend routes. The old
-inline HTML/CSS/JS pages have been scrapped; a new UI will be built separately
-against the API described below.
+Backend-only: a JSON API plus one self-contained page, `web/signup.html`
+(served at `/` and `/signup`: create account -> connect Garmin -> copy the
+MCP connector URL). The old inline HTML/CSS/JS pages have been scrapped; any
+fuller UI will be built separately against the API described below.
 
 **The old chat path is gone.** `coach.py` (its own conversation loop),
 `playbook.py` (the per-user template library), `agent/validate.py` (the
@@ -31,7 +32,7 @@ lives in `skills/jim-coach/SKILL.md` instead of a code guardrail.
 | `src/jim/app.py` | FastAPI app, `/health`, `/api/cron/nightly`, mounts the MCP app at `/mcp`, wires in `web/` routers | active |
 | `src/jim/mcp_server.py` | Garmin MCP — 17 tools: read (week overview with plan-vs-done and per-lift load suggestions, readiness, exercise/activity history, calendar, workout library), write (one-off `create_or_update_workout` that also schedules, permanent `save_to_library`, in-place `update_workout`, schedule/unschedule/delete), maintenance (backfill, cleanup), get/set constraints. Every tool validates input and translates Garmin failures into actionable `ToolError`s (`_parse_*`, `_garmin`). Bearer-token auth, re-resolved per call (see its docstring for why) | active |
 | `skills/jim-coach/SKILL.md` | Operating instructions for Claude when it's the one calling the MCP tools — constraints-first, data-grounded recommendations, never write without an explicit ask, `set_constraints` is a full replace. This is the safety layer now that there's no code guardrail | active |
-| `src/jim/web/{auth,garmin,constraints}_routes.py`, `deps.py` | Pure JSON API routes (no HTML). `auth_routes` also returns a bearer token on login/signup for non-browser clients (the MCP server) | active |
+| `src/jim/web/{auth,garmin,constraints}_routes.py`, `deps.py`, `signup.html` | JSON API routes, plus the static signup page `auth_routes` serves at `/` and `/signup`. `auth_routes` also returns a bearer token on login/signup for non-browser clients (the MCP server) | active |
 | `src/jim/schemas.py` | Typed contracts, incl. `StructuredSession` | active |
 | `src/jim/config.py`, `db.py`, `auth.py`, `crypto.py` | Settings, Postgres/`kv`, auth, at-rest credential encryption | active |
 | `src/jim/tools/garmin.py` | Garmin reads/writes + workout scheduling + exercise-taxonomy matching | active |

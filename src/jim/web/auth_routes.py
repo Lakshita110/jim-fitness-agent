@@ -1,13 +1,27 @@
 """Email + password signup/login/logout — sets the signed session cookie
 (auth.py) that every other route group's _require_user reads."""
 
+from pathlib import Path
+
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from jim import auth
 from jim.web import deps
 
 router = APIRouter()
+
+_SIGNUP_PAGE = Path(__file__).with_name("signup.html")
+
+
+@router.get("/signup", include_in_schema=False)
+@router.get("/", include_in_schema=False)
+def signup_page() -> FileResponse:
+    """The one HTML page: a self-contained signup -> connect Garmin -> copy
+    connector URL flow over the JSON routes below, so a new athlete doesn't
+    need curl. Everything else stays JSON-only."""
+    return FileResponse(_SIGNUP_PAGE, media_type="text/html")
 
 
 class SignupBody(BaseModel):
