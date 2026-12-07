@@ -37,6 +37,7 @@
   .err { color:var(--err); font-size:14px; margin-top:12px; min-height:1em; }
   code { display:block; word-break:break-all; font-size:13px; padding:10px;
          border:1px solid var(--line); border-radius:8px; margin-top:8px; }
+  a { color:var(--accent); }
   ol { padding-left:20px; margin:12px 0 0; }
   li { margin-bottom:8px; }
   [hidden] { display:none !important; }
@@ -87,7 +88,9 @@
       <button type="button" id="copy">Copy URL</button>
       <ol>
         <li>In Claude: Settings → Connectors → Add custom connector, paste the URL.</li>
-        <li>Add the jim-coach skill you were sent (Settings → Capabilities → Skills).</li>
+        <li><a href="/skill/jim-coach.md" download="SKILL.md">Download the jim-coach skill</a>
+          and add it in Claude (Settings → Capabilities → Skills). It's what keeps Jim
+          from touching your watch without asking.</li>
         <li>Tell Jim about any injuries or limits before your first plan.</li>
       </ol>
     </div>

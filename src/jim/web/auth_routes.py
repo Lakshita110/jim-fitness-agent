@@ -15,6 +15,24 @@ router = APIRouter()
 _SIGNUP_PAGE = Path(__file__).with_name("signup.html")
 
 
+def _skill_file() -> Path | None:
+    """skills/jim-coach/SKILL.md from the repo root: next to the source tree
+    locally, or the working directory on Vercel (vercel.json includeFiles)."""
+    for root in (Path.cwd(), *Path(__file__).resolve().parents):
+        f = root / "skills" / "jim-coach" / "SKILL.md"
+        if f.is_file():
+            return f
+    return None
+
+
+@router.get("/skill/jim-coach.md", include_in_schema=False)
+def skill_download() -> FileResponse:
+    f = _skill_file()
+    if f is None:
+        raise HTTPException(status_code=404, detail="skill file not bundled with this deploy")
+    return FileResponse(f, media_type="text/markdown", filename="SKILL.md")
+
+
 @router.get("/signup", include_in_schema=False)
 @router.get("/", include_in_schema=False)
 def signup_page() -> FileResponse:

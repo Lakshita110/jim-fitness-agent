@@ -2,10 +2,14 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/index.py": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "skills/**"
     }
   },
   "crons": [
-    { "path": "/api/cron/nightly", "schedule": "0 20 * * *" }
+    {
+      "path": "/api/cron/nightly",
+      "schedule": "0 20 * * *"
+    }
   ]
 }

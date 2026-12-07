@@ -20,3 +20,9 @@ def test_signup_page_is_served_and_wired_to_real_routes():
                                                                               "/auth/login"}
     assert called <= routes, called - routes
     assert "/mcp/?token=" in html
+
+
+def test_skill_file_downloads():
+    r = TestClient(app).get("/skill/jim-coach.md")
+    assert r.status_code == 200 and "name: jim-coach" in r.text
+    assert "attachment" in r.headers["content-disposition"]
