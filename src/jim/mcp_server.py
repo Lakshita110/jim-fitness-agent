@@ -1,9 +1,10 @@
 """Jim's Garmin MCP server — Claude is the coach; this gives it hands.
 
 Tools, by group:
-- read: get_week_overview, get_readiness, get_exercise_history,
-  get_lift_trends, get_recent_activities, get_scheduled_workouts,
-  list_saved_workouts, get_saved_workout, preview_workout (dry run)
+- read: get_week_overview, get_readiness, get_sleep_and_recovery,
+  get_fitness_trends, get_exercise_history, get_lift_trends,
+  get_recent_activities, get_scheduled_workouts, list_saved_workouts,
+  get_saved_workout, preview_workout (dry run)
 - write: create_or_update_workout (one-off, dated, auto-scheduled),
   plan_week (several one-offs, dry run first, all-or-nothing),
   save_to_library (permanent), update_workout (in place, by id),
@@ -37,7 +38,7 @@ for the isolation check this depends on.
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 from fastmcp import FastMCP
@@ -407,9 +408,15 @@ def get_readiness(as_of: str | None = None) -> dict:
     computed it for this athlete's watch/history yet; that's real, not a
     bug, and just means less to go on from that source today. If Garmin
     itself errors on either, that field comes back as {"unavailable": ...}
-    instead of failing the whole read. When body battery, HRV and sleep are
-    all missing (typically early morning, before the watch syncs), a
-    `recovery_note` says so — the verdict is then load-only.
+    instead of failing the whole read.
+
+    `recovery` adds last night's sleep (score, deep/REM minutes, awakenings),
+    HRV status against the athlete's own normal range, and today so far
+    (body battery now, stress, steps, intensity minutes); `recovery_flags`
+    lists plain reasons to go easier today ("poor sleep: score 44", "HRV
+    status low"). When body battery, HRV and sleep are all missing
+    (typically early morning, before the watch syncs), a `recovery_note`
+    says so — the verdict is then load-only.
 
     `as_of` defaults to today in the athlete's own timezone."""
     from jim.tools.garmin import get_training_readiness, get_training_status
@@ -425,6 +432,10 @@ def get_readiness(as_of: str | None = None) -> dict:
             " synced last night's data to Garmin Connect. The verdict above is"
             " load-only; ask how they slept, or check again after a sync."
         )
+    recovery, flags = _recovery(user_id, day)
+    if recovery:
+        result["recovery"] = recovery
+    result["recovery_flags"] = flags
     result["training_readiness"] = _best_effort(
         user_id, "training readiness", get_training_readiness, day,
     )
@@ -432,6 +443,131 @@ def get_readiness(as_of: str | None = None) -> dict:
         user_id, "training status", get_training_status, day,
     )
     return result
+
+
+_RECOVERY_KEYS = (
+    "sleep_hours", "sleep_score", "sleep_quality", "deep_min", "rem_min", "awake_min",
+    "awakenings", "sleep_stress", "hrv", "hrv_status", "hrv_baseline_low",
+    "hrv_baseline_high", "resting_hr", "body_battery", "body_battery_now", "stress_avg",
+    "steps", "intensity_min_moderate", "intensity_min_vigorous",
+)
+
+
+def _recovery(user_id: int, day: date, days: int = 7) -> tuple[dict, list[str]]:
+    """`day`'s stored recovery detail and the flags it raises, compared with
+    the previous `days` nights. Best-effort: ({}, []) if unreadable."""
+    from jim.tools.history import daily_detail_between
+    from jim.tools.wellness import recovery_flags
+
+    try:
+        rows = daily_detail_between(user_id, day - timedelta(days=days), day)
+    except Exception:  # noqa: BLE001
+        log.warning("couldn't read recovery detail for user %s", user_id, exc_info=True)
+        return {}, []
+    today = next((r for r in rows if r["day"] == day), None)
+    if today is None:
+        return {}, []
+    recent = [r for r in rows if r["day"] < day]
+    return ({k: today[k] for k in _RECOVERY_KEYS if today.get(k) is not None},
+            recovery_flags(today, recent))
+
+
+@mcp.tool
+def get_sleep_and_recovery(days: int = 7) -> dict:
+    """Night-by-night sleep and recovery for the last `days` (1-30), plus how
+    the athlete is doing right now. Re-fetches today from Garmin first (not
+    throttled), so `right_now` is as fresh as the watch's last sync: body
+    battery now, today's stress, steps and intensity minutes so far.
+
+    Each night: sleep hours and score, deep/light/REM/awake minutes,
+    awakenings, sleep stress, HRV and its status against the athlete's own
+    normal range (balanced / unbalanced / low), resting HR. `averages` sums
+    the window up; `flags` are plain reasons to go easier today. Use before
+    a hard session, when the athlete says they feel off, or for "how am I
+    sleeping?". Garmin can't stream mid-workout, so this is the freshest
+    read there is."""
+    from jim.jobs.nightly import sync_today
+    from jim.tools.history import daily_detail_between
+    from jim.tools.wellness import recovery_flags, recovery_summary
+
+    days = _bounded(days, "days", 1, 30)
+    user_id = _current_user_id()
+    _ensure_history(user_id)
+    try:
+        sync_today(user_id)
+        db.kv_set(user_id, "live_sync_at", datetime.now(UTC).isoformat())
+        fresh = True
+    except Exception:  # noqa: BLE001
+        log.warning("live refresh failed for user %s", user_id, exc_info=True)
+        fresh = False
+    today = _user_today(user_id)
+    rows = daily_detail_between(user_id, today - timedelta(days=days), today)
+    nights = [{"date": r["day"].isoformat(),
+               **{k: r[k] for k in _RECOVERY_KEYS if r.get(k) is not None
+                  and k not in ("steps", "stress_avg", "body_battery_now",
+                                "intensity_min_moderate", "intensity_min_vigorous")}}
+              for r in rows]
+    now_row = next((r for r in rows if r["day"] == today), {})
+    right_now = {k: now_row[k] for k in (
+        "body_battery_now", "body_battery_high", "body_battery_low", "stress_avg",
+        "stress_max", "steps", "intensity_min_moderate", "intensity_min_vigorous",
+        "active_kcal", "floors") if now_row.get(k) is not None}
+    if not fresh:
+        right_now["note"] = "couldn't refresh from Garmin just now — this is the last sync"
+    past = [r for r in rows if r["day"] < today]
+    return {
+        "as_of": today.isoformat(),
+        "right_now": right_now,
+        "nights": nights,
+        "averages": recovery_summary(past or rows),
+        "flags": recovery_flags(now_row, past) if now_row else [],
+    }
+
+
+@mcp.tool
+def get_fitness_trends(days: int = 90) -> dict:
+    """Longer-term markers over the last `days` (14-365), read live from
+    Garmin: VO2 max now vs at the start of the window, fitness age, weigh-ins
+    and body composition (Garmin scale or logged by hand), weekly intensity
+    minutes vs goal, and resting-HR and HRV trend from Jim's synced history.
+    Any piece Garmin doesn't have for this athlete comes back as
+    {"unavailable": ...} or empty — not every watch measures everything.
+    Pair with get_lift_trends for "how's my fitness going?"."""
+    from jim.tools.garmin import (
+        get_body_composition,
+        get_fitness_age,
+        get_vo2max,
+        get_weekly_intensity,
+    )
+    from jim.tools.history import daily_detail_between
+
+    days = _bounded(days, "days", 14, 365)
+    user_id = _current_user_id()
+    _ensure_history(user_id)
+    today = _user_today(user_id)
+    start = today - timedelta(days=days)
+    rows = daily_detail_between(user_id, start, today)
+
+    def monthly(key: str) -> list[dict]:
+        out: dict[str, list[float]] = {}
+        for r in rows:
+            if r.get(key) is not None:
+                out.setdefault(r["day"].strftime("%Y-%m"), []).append(float(r[key]))
+        return [{"month": mth, "avg": round(sum(v) / len(v), 1)} for mth, v in sorted(out.items())]
+
+    return {
+        "as_of": today.isoformat(),
+        "vo2max_now": _best_effort(user_id, "VO2 max", get_vo2max, today),
+        "vo2max_at_start": _best_effort(user_id, "VO2 max", get_vo2max, start),
+        "fitness_age": _best_effort(user_id, "fitness age", get_fitness_age, today),
+        "weigh_ins": _best_effort(user_id, "body composition", get_body_composition,
+                                  start, today),
+        "weekly_intensity_minutes": _best_effort(
+            user_id, "intensity minutes", get_weekly_intensity, start, today),
+        "resting_hr_by_month": monthly("resting_hr"),
+        "hrv_by_month": monthly("hrv"),
+        "sleep_score_by_month": monthly("sleep_score"),
+    }
 
 
 @mcp.tool
@@ -688,12 +824,24 @@ def get_week_overview() -> dict:
                       if is_drill(r.get("exercise_name") or "")
                       and r["day"] >= today - timedelta(days=21)})
 
+    from jim.tools.history import daily_detail_between
+    from jim.tools.wellness import is_serious, recovery_summary
+
+    recovery, flags = _recovery(user_id, today)
+    try:
+        week_nights = [r for r in daily_detail_between(user_id, week_ago, today)
+                       if r["day"] < today]
+    except Exception:  # noqa: BLE001
+        week_nights = []
+
     acwr = readiness.get("acwr")
     hold = None
     if readiness.get("status") in ("ease", "rest"):
         hold = f"readiness says \"{readiness.get('headline')}\""
     elif acwr is not None and acwr > 1.3:
         hold = f"load is high this week (ACWR {acwr})"
+    elif is_serious(flags):
+        hold = f"recovery is down today ({'; '.join(flags)})"
     # what the watch logged after each strength session (RPE / feel), by day
     effort: dict[date, dict[str, Any]] = {}
     for a in activities_between(user_id, today - timedelta(days=56), today):
@@ -707,11 +855,19 @@ def get_week_overview() -> dict:
             "status", "headline", "detail", "acwr", "body_battery", "hrv",
             "sleep_hours", "recovery_note") if readiness.get(k) is not None},
         "constraints": db.get_constraints(user_id) or "(none recorded — ask before loading legs)",
+        "recovery": {
+            "today": recovery,
+            "flags": flags,
+            "last_7_nights": recovery_summary(week_nights),
+        },
         "last_7_days": {
             "activities": [
                 {"date": a["day"].isoformat(), "type": a["type"],
                  "minutes": round(float(a["duration_min"] or 0)),
-                 **{k: a[k] for k in ("rpe", "feel", "notes") if a.get(k)}}
+                 **{k: a[k] for k in ("rpe", "feel", "notes") if a.get(k)},
+                 **{k: v for k, v in (a.get("detail") or {}).items()
+                    if k in ("avg_hr", "max_hr", "aerobic_te", "anaerobic_te",
+                             "zone_minutes", "distance_km")}}
                 for a in activities
             ],
             "planned_vs_done": reviewed,

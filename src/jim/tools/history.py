@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from jim.schemas import HistoryFeatures, ReadinessRead
+from jim.tools.wellness import activity_text
 
 # Exercise-name stems -> coarse muscle group. Deliberately coarse: the balance
 # feature only needs to expose "you haven't touched X in a while".
@@ -339,6 +340,26 @@ def exercise_history(user_id: int, exercise: str, days: int = 180) -> str:
     return summarize_exercise_history(rows)
 
 
+def daily_detail_between(user_id: int, start: date, end: date) -> list[dict[str, Any]]:
+    """Per-day recovery rows in [start, end], oldest first: the core columns
+    plus everything tools.wellness.parse_daily_detail stored in raw.detail."""
+    from jim.db import connect
+
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT day, hrv, sleep_hours, body_battery, readiness, resting_hr,"
+            " raw->'detail' AS detail FROM garmin_daily"
+            " WHERE user_id = %s AND day BETWEEN %s AND %s ORDER BY day",
+            (user_id, start, end),
+        ).fetchall()
+    out = []
+    for r in rows:
+        row = {k: v for k, v in r.items() if k != "detail" and v is not None}
+        row.update(r.get("detail") or {})
+        out.append(row)
+    return out
+
+
 def effort_text(a: dict[str, Any]) -> str:
     """ " — RPE 8, felt strong, "left knee ok"" from what the watch logged."""
     bits = []
@@ -359,7 +380,8 @@ def workout_history(user_id: int, days: int = 14) -> str:
     with connect() as conn:
         acts = conn.execute(
             "SELECT day, type, duration_min, (summary->>'rpe')::int AS rpe,"
-            " summary->>'feel' AS feel, summary->>'notes' AS notes FROM garmin_activities"
+            " summary->>'feel' AS feel, summary->>'notes' AS notes,"
+            " summary->'detail' AS detail FROM garmin_activities"
             " WHERE user_id = %s AND day >= %s ORDER BY day DESC",
             (user_id, since),
         ).fetchall()
@@ -370,7 +392,8 @@ def workout_history(user_id: int, days: int = 14) -> str:
             (user_id, since),
         ).fetchall()
     lines = [
-        f"{a['day']}: {a['type']} ({a['duration_min']:.0f} min){effort_text(a)}" for a in acts
+        f"{a['day']}: {a['type']} ({a['duration_min']:.0f} min){effort_text(a)}"
+        f"{activity_text(a.get('detail') or {})}" for a in acts
     ] or ["(no activities recorded)"]
     if outcomes:
         lines.append("Plan adherence:")
@@ -428,7 +451,7 @@ def activities_between(user_id: int, start: date, end: date) -> list[dict[str, A
         return list(conn.execute(
             "SELECT day, activity_id, type, duration_min,"
             " (summary->>'rpe')::int AS rpe, summary->>'feel' AS feel,"
-            " summary->>'notes' AS notes FROM garmin_activities"
+            " summary->>'notes' AS notes, summary->'detail' AS detail FROM garmin_activities"
             " WHERE user_id = %s AND day BETWEEN %s AND %s ORDER BY day",
             (user_id, start, end),
         ).fetchall())

@@ -1,6 +1,6 @@
 ---
 name: jim-coach
-description: How to act as the personal training coach for the Garmin Jim MCP server (get_week_overview, get_lift_trends, get_readiness, get_exercise_history, get_recent_activities, get_scheduled_workouts, list_saved_workouts, preview_workout, plan_week, create_or_update_workout, save_to_library, update_workout, schedule_workout, reschedule_workout, unschedule_day, delete_workout, get_constraints, set_constraints, backfill_history). Use this whenever the athlete is talking about training, asks what today's or the week's session should look like, mentions pain, soreness, or a knee/ankle/wrist limit, asks about their Garmin history or readiness, or wants a workout planned, pushed, scheduled, rescheduled, or removed — even if they don't name Jim or the connector explicitly. This skill is the safety layer for that server: there is no code-enforced guardrail behind these tools, so read it before calling any of them.
+description: How to act as the personal training coach for the Garmin Jim MCP server (get_week_overview, get_sleep_and_recovery, get_fitness_trends, get_lift_trends, get_readiness, get_exercise_history, get_recent_activities, get_scheduled_workouts, list_saved_workouts, preview_workout, plan_week, create_or_update_workout, save_to_library, update_workout, schedule_workout, reschedule_workout, unschedule_day, delete_workout, get_constraints, set_constraints, backfill_history). Use this whenever the athlete is talking about training, asks what today's or the week's session should look like, mentions pain, soreness, or a knee/ankle/wrist limit, asks about their Garmin history or readiness, or wants a workout planned, pushed, scheduled, rescheduled, or removed — even if they don't name Jim or the connector explicitly. This skill is the safety layer for that server: there is no code-enforced guardrail behind these tools, so read it before calling any of them.
 ---
 
 # Coaching through Jim's Garmin MCP
@@ -69,6 +69,24 @@ history — you can't tell whether pain means "skip legs entirely" or "swap
 the one exercise," or the athlete's ask could mean two different days —
 ask rather than guess. A clarifying question costs one turn; a wrong guess
 that gets pushed to a real watch costs more.
+
+Recovery data goes well past sleep hours now. `get_readiness` (and the
+week overview's `recovery`) carries last night's sleep score and stages,
+HRV status against the athlete's *own* normal range, and today's body
+battery and stress, plus `recovery_flags` — plain reasons to go easier
+("poor sleep: score 44", "HRV status low", "body battery is 22 right now").
+Treat a flag as a reason to offer a lighter session or hold weights, and
+say which flag. The week overview already holds weight increases on a
+serious one (poor sleep, HRV low, body battery under 30). Before a hard
+session, or when the athlete says they feel off, `get_sleep_and_recovery`
+re-reads Garmin right then and adds the night-by-night picture — it's the
+freshest read possible (Garmin can't stream mid-workout). For longer-term
+"is my fitness improving?", pair `get_lift_trends` with
+`get_fitness_trends` (VO2 max, fitness age, weigh-ins, weekly intensity
+minutes, resting HR and HRV by month). Activities now show heart rate,
+training effect and minutes per HR zone — use those to check a "Zone 2"
+session actually stayed in zone 2. Missing pieces just mean the watch
+doesn't measure that for this athlete.
 
 `get_readiness`'s response also carries `training_readiness` and
 `training_status` — Garmin's own readiness/load verdicts, computed

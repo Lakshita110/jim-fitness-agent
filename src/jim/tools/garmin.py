@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from jim.schemas import ActivitySummary, GarminToday, StructuredSession, WorkoutRef
+from jim.tools.wellness import parse_activity_detail, parse_daily_detail
 
 if TYPE_CHECKING:
     from jim.tools.exercise_match import Resolver
@@ -166,12 +167,15 @@ def get_garmin_today(user_id: int, day: date) -> GarminToday:
                 notes=(raw.get("description") or "").strip(),
                 rpe=rpe,
                 feel=feel,
+                detail=parse_activity_detail(raw),
             )
         )
 
     stats = api.get_stats(iso) or {}
-    sleep = (api.get_sleep_data(iso) or {}).get("dailySleepDTO") or {}
-    hrv = ((api.get_hrv_data(iso) or {}).get("hrvSummary") or {}).get("lastNightAvg")
+    sleep_raw = api.get_sleep_data(iso) or {}
+    hrv_raw = api.get_hrv_data(iso) or {}
+    sleep = sleep_raw.get("dailySleepDTO") or {}
+    hrv = (hrv_raw.get("hrvSummary") or {}).get("lastNightAvg")
 
     sleep_sec = sleep.get("sleepTimeSeconds")
     return GarminToday(
@@ -182,6 +186,7 @@ def get_garmin_today(user_id: int, day: date) -> GarminToday:
         body_battery=body_battery_recovered(stats),
         readiness=stats.get("trainingReadinessScore"),
         resting_hr=stats.get("restingHeartRate"),
+        detail=parse_daily_detail(stats, sleep_raw, hrv_raw),
     )
 
 
@@ -1370,3 +1375,59 @@ def clear_schedule(
         log.info("unscheduled workout %s (%s) on %s", item.get("workoutId"),
                  item.get("title"), on)
     return removed
+
+
+# --- longer-term fitness markers (read live; not stored) -------------------------
+
+
+def get_vo2max(user_id: int, day: date) -> dict[str, Any]:
+    """Garmin's VO2 max estimate as of `day` (running/walking 'generic' and
+    cycling), with the fitness age it reports alongside."""
+    raw = client(user_id).get_max_metrics(day.isoformat()) or []
+    item = (raw[0] if isinstance(raw, list) and raw else raw) or {}
+    generic, cycling = item.get("generic") or {}, item.get("cycling") or {}
+    out = {
+        "date": generic.get("calendarDate") or cycling.get("calendarDate"),
+        "vo2max": generic.get("vo2MaxPreciseValue") or generic.get("vo2MaxValue"),
+        "vo2max_cycling": cycling.get("vo2MaxPreciseValue") or cycling.get("vo2MaxValue"),
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def get_fitness_age(user_id: int, day: date) -> dict[str, Any]:
+    raw = client(user_id).get_fitnessage_data(day.isoformat()) or {}
+    out = {
+        "fitness_age": raw.get("fitnessAge"),
+        "chronological_age": raw.get("chronologicalAge"),
+        "achievable_fitness_age": raw.get("achievableFitnessAge"),
+    }
+    return {k: (round(v, 1) if isinstance(v, float) else v) for k, v in out.items()
+            if v is not None}
+
+
+def get_body_composition(user_id: int, start: date, end: date) -> list[dict[str, Any]]:
+    """Weigh-ins (Garmin scale or logged by hand), oldest first. Garmin
+    stores grams; returned in kg."""
+    raw = client(user_id).get_body_composition(start.isoformat(), end.isoformat()) or {}
+    out = []
+    for w in raw.get("dateWeightList") or []:
+        row = {
+            "date": w.get("calendarDate"),
+            "weight_kg": round(w["weight"] / 1000, 1) if w.get("weight") else None,
+            "body_fat_pct": w.get("bodyFat"),
+            "muscle_mass_kg": round(w["muscleMass"] / 1000, 1) if w.get("muscleMass") else None,
+            "bmi": round(w["bmi"], 1) if w.get("bmi") else None,
+        }
+        out.append({k: v for k, v in row.items() if v is not None})
+    return sorted(out, key=lambda r: r.get("date") or "")
+
+
+def get_weekly_intensity(user_id: int, start: date, end: date) -> list[dict[str, Any]]:
+    """Garmin's weekly intensity minutes (vigorous counts double) vs goal."""
+    raw = client(user_id).get_weekly_intensity_minutes(start.isoformat(), end.isoformat()) or []
+    out = []
+    for w in raw:
+        mod, vig = w.get("moderateValue") or 0, w.get("vigorousValue") or 0
+        out.append({"week_of": w.get("calendarDate"), "moderate": mod, "vigorous": vig,
+                    "total": mod + 2 * vig, "goal": w.get("weeklyGoal")})
+    return out

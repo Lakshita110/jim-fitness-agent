@@ -5,7 +5,7 @@ Raw payloads are persisted to the `raw JSON` columns instead so features can
 be recomputed without re-fetching."""
 
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -32,6 +32,8 @@ class ActivitySummary(BaseModel):
     # very_strong). None when they skipped it.
     rpe: int | None = None
     feel: str | None = None
+    # Heart rate / training effect / zone minutes (tools.wellness.parse_activity_detail)
+    detail: dict[str, Any] = {}
 
 
 class GarminToday(BaseModel):
@@ -44,6 +46,9 @@ class GarminToday(BaseModel):
     body_battery: int | None = None
     readiness: int | None = None
     resting_hr: int | None = None
+    # Sleep stages/score, HRV status vs baseline, stress, body battery now,
+    # steps, intensity minutes... (tools.wellness.parse_daily_detail)
+    detail: dict[str, Any] = {}
 
 
 class HistoryFeatures(BaseModel):

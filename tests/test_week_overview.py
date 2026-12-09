@@ -238,3 +238,26 @@ def test_week_overview_survives_an_unreadable_calendar(monkeypatch):
     out = _fn(m.get_week_overview)()
     assert "unavailable" in out["next_7_days"]
     assert out["next_7_days"]["from_jims_records"][0]["title"] == "Full Body A2"
+
+
+def test_week_overview_holds_increases_after_a_bad_night(monkeypatch):
+    garmin_mod._clients[7] = _Api()
+    monkeypatch.setattr(history, "readiness_read", lambda u, d: type("R", (), {
+        "model_dump": lambda self, mode=None: {
+            "status": "steady", "headline": "Steady", "acwr": 1.0, "body_battery": 30,
+            "hrv": 45.0, "sleep_hours": 5.0}})())
+    monkeypatch.setattr(history, "activities_between", lambda u, s, e: [])
+    monkeypatch.setattr(history, "exercise_sets_since", lambda u, s: [
+        {"day": date(2026, 9, 21), "exercise_name": "ROPE_PRESSDOWN", "category": None,
+         "reps": 12, "weight_kg": 9.06, "duration_sec": None}])
+    monkeypatch.setattr(memory, "planned_between", lambda u, s, e: [])
+    monkeypatch.setattr(db, "get_constraints", lambda u: "x")
+    monkeypatch.setattr(history, "daily_detail_between", lambda u, s, e: [
+        {"day": date(2026, 9, 23), "sleep_score": 80, "sleep_hours": 7.5},
+        {"day": TODAY, "sleep_score": 41, "hrv_status": "LOW", "sleep_hours": 5.0}])
+
+    out = _fn(m.get_week_overview)()
+    (row,) = out["progression"]
+    assert row["action"] == "hold" and "recovery is down" in row["reason"]
+    assert "poor sleep: score 41" in out["recovery"]["flags"]
+    assert out["recovery"]["last_7_nights"]["sleep_score_avg"] == 80
